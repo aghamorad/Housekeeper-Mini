@@ -9,7 +9,13 @@
   - **"Made by Morad"** in the Home header, NavigationRail, and About/Updates card.
   - **Self-Updater + Obtainium-style GitHub App Updater:** Checks GitHub Releases for `aghamorad/Housekeeper-Mini` and any user-added `owner/repo` APK releases.
 
-## Current State (2026-11-27)
+## Current State (2026-11-28)
+- Built and verified `v0.4.0` (`versionCode = 4`) aligned with macOS **Housekeeper 0.37.0**:
+  - **Sleek Obsidian-Glass & Ruby-Oxblood Palette + Rounded Shapes (`Theme.kt`):** Replaced flat dark brown surfaces (`#260C10`/`#331D21`) with sleek obsidian-neutral dark ground (`#121114`), frosted dark surfaces (`#1E1C22`), alabaster light ground (`#F6F5F7`), vibrant ruby-oxblood jewel accents (`#F27266`/`#B2262A`), and generous Material 3 rounded corners (`14dp`/`20dp`/`24dp`/`28dp`).
+  - **Direct Non-Destructive Surfshark Server Reachability (`NetworkAndUpdateEngine.kt`):** Route Sweep now directly probes nearby Surfshark clusters (Turkey, UAE, Germany, Netherlands on TCP `443`/`1443` with 2.2s hard timeout) alongside Cloudflare, Google, GitHub, and custom LAN host — never disturbing the active VPN.
+  - **Cleaner App Uninstaller (`Screens.kt`):** Streamlined app cards with high-contrast filled crimson **Uninstall** buttons.
+
+## Previous State (2026-11-27)
 - Built and verified `v0.3.0` (`versionCode = 3`) with JDK 17 (`JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home ./gradlew testDebugUnitTest assembleRelease`):
   - Release APK: `app/build/outputs/apk/release/app-release.apk`
   - Added **Cloudflare Clean VPN** (`CloudflareVpnEngine.kt`, `NetworkScreen`, `HousekeeperViewModel.kt`, `CloudflareVpnEngineTest.kt`):

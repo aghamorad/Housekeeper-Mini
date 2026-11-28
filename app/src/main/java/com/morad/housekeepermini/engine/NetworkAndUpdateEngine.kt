@@ -83,12 +83,57 @@ object NetworkAndUpdateEngine {
             results.add(probeHttp(name, url))
         }
 
+        // Direct non-destructive Surfshark cluster probes (TCP 1443/443 with hard 2.2s timeout,
+        // leaving any active VPN completely untouched).
+        val surfsharkNodes = listOf(
+            "Surfshark · Turkey (Istanbul)" to "tr-ist.prod.surfshark.com",
+            "Surfshark · UAE (Dubai)" to "ae-dub.prod.surfshark.com",
+            "Surfshark · Germany (Frankfurt)" to "de-fra.prod.surfshark.com",
+            "Surfshark · Netherlands (Amsterdam)" to "nl-ams.prod.surfshark.com"
+        )
+        for ((label, host) in surfsharkNodes) {
+            results.add(probeTcpPorts(label, host, listOf(443, 1443), timeoutMs = 2200))
+        }
+
         val trimmed = customLanHost.trim()
         if (trimmed.isNotEmpty()) {
             results.add(probeLanEndpoint("Custom LAN Host", trimmed))
         }
 
         return results
+    }
+
+    internal fun probeTcpPorts(
+        name: String,
+        host: String,
+        ports: List<Int>,
+        timeoutMs: Int = 2200
+    ): RouteProbeResult {
+        for (port in ports) {
+            val start = System.nanoTime()
+            try {
+                Socket().use { sock ->
+                    sock.connect(InetSocketAddress(host, port), timeoutMs)
+                }
+                val ms = (System.nanoTime() - start) / 1_000_000L
+                return RouteProbeResult(
+                    name = name,
+                    target = "$host:$port",
+                    reachable = true,
+                    latencyMs = ms,
+                    detail = "Reachable TCP:$port • ${ms} ms"
+                )
+            } catch (_: Exception) {
+                // Try next fallback port
+            }
+        }
+        return RouteProbeResult(
+            name = name,
+            target = host,
+            reachable = false,
+            latencyMs = -1,
+            detail = "Timed out or filtered"
+        )
     }
 
     fun runSpeedTest(

@@ -538,15 +538,21 @@ fun AppsScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(onClick = { AppsAndPrivacyEngine.openAppDetails(context, app.packageName) }) {
-                            Text("Storage / Cache")
+                            Text("Storage")
                         }
                         OutlinedButton(onClick = { onBackupApk(app) }) {
                             Icon(Icons.Outlined.Download, contentDescription = null)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Backup APK")
+                            Text("Backup")
                         }
-                        TextButton(onClick = { AppsAndPrivacyEngine.requestUninstall(context, app.packageName) }) {
-                            Text("Uninstall", color = MaterialTheme.colorScheme.error)
+                        Button(
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = androidx.compose.ui.graphics.Color.White
+                            ),
+                            onClick = { AppsAndPrivacyEngine.requestUninstall(context, app.packageName) }
+                        ) {
+                            Text("Uninstall")
                         }
                     }
                 }
@@ -1031,7 +1037,14 @@ fun NetworkScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.NetworkCheck, contentDescription = null)
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("Connection & Route Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Column {
+                            Text("Connection & Route Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Tests DNS, web access, and nearby Surfshark servers without touching your active VPN.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("Network: ${state.networkSummary.transportLabel} • IP: ${state.networkSummary.localIp}")

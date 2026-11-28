@@ -43,4 +43,17 @@ class NetworkAndUpdateEngineTest {
         assertFalse(NetworkAndUpdateEngine.isNewerVersion("0.1.0", "0.1.0"))
         assertFalse(NetworkAndUpdateEngine.isNewerVersion("0.1.0", "0.2.0"))
     }
+
+    @Test
+    fun probeTcpPorts_handlesUnreachableHostGracefully() {
+        val result = NetworkAndUpdateEngine.probeTcpPorts(
+            name = "Test Node",
+            host = "127.0.0.1",
+            ports = listOf(1),
+            timeoutMs = 300
+        )
+        assertFalse(result.reachable)
+        assertEquals("Test Node", result.name)
+        assertEquals(-1L, result.latencyMs)
+    }
 }
