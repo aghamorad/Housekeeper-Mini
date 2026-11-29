@@ -12,6 +12,7 @@ import com.morad.housekeepermini.engine.NetworkAndUpdateEngine
 import com.morad.housekeepermini.engine.NetworkSummary
 import com.morad.housekeepermini.engine.StorageScannerEngine
 import com.morad.housekeepermini.model.AppEntry
+import com.morad.housekeepermini.model.DetectedVpnClient
 import com.morad.housekeepermini.model.DeviceVitals
 import com.morad.housekeepermini.model.NavTab
 import com.morad.housekeepermini.model.PrivacyFinding
@@ -40,6 +41,7 @@ data class HousekeeperUiState(
     val apps: List<AppEntry> = emptyList(),
     val privacyFindings: List<PrivacyFinding> = emptyList(),
     val networkSummary: NetworkSummary = NetworkSummary(false, "Checking…", "—", "—"),
+    val detectedVpnClients: List<DetectedVpnClient> = emptyList(),
     val customLanHost: String = "192.168.1.81:8081",
     val isProbingRoutes: Boolean = false,
     val routeResults: List<RouteProbeResult> = emptyList(),
@@ -108,12 +110,14 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
             val fullStorage = StorageScannerEngine.hasFullStorageAccess()
             val usageAccess = AppsAndPrivacyEngine.hasUsageAccess(ctx)
             val net = NetworkAndUpdateEngine.readNetworkSummary(ctx)
+            val vpns = NetworkAndUpdateEngine.detectInstalledVpnClients(ctx)
             _ui.update {
                 it.copy(
                     vitals = vitals,
                     hasFullStorageAccess = fullStorage,
                     hasUsageAccess = usageAccess,
-                    networkSummary = net
+                    networkSummary = net,
+                    detectedVpnClients = vpns
                 )
             }
         }
@@ -129,12 +133,14 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
             val fullStorage = StorageScannerEngine.hasFullStorageAccess()
             val usageAccess = AppsAndPrivacyEngine.hasUsageAccess(ctx)
             val net = NetworkAndUpdateEngine.readNetworkSummary(ctx)
+            val vpns = NetworkAndUpdateEngine.detectInstalledVpnClients(ctx)
             _ui.update {
                 it.copy(
                     vitals = vitals,
                     hasFullStorageAccess = fullStorage,
                     hasUsageAccess = usageAccess,
-                    networkSummary = net
+                    networkSummary = net,
+                    detectedVpnClients = vpns
                 )
             }
         }
@@ -168,14 +174,15 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
         _ui.update { state ->
             val safe = state.storageItems
                 .filter {
-                    it.category == StorageCategory.APK ||
+                    it.category == StorageCategory.AI_JUNK ||
+                        it.category == StorageCategory.APK ||
                         it.category == StorageCategory.DUPLICATE
                 }
                 .map { it.path }
                 .toSet()
             state.copy(
                 selectedPaths = safe,
-                statusBanner = if (safe.isEmpty()) "No leftover APKs or duplicates found." else "Selected ${safe.size} safe leftovers."
+                statusBanner = if (safe.isEmpty()) "No AI junk, leftover APKs, or duplicates found." else "Selected ${safe.size} safe item(s)."
             )
         }
     }

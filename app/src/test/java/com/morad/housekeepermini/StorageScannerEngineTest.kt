@@ -46,4 +46,27 @@ class StorageScannerEngineTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun scanDirectory_findsAiJunkAndProtectsModelWeights() {
+        val tempRoot = createTempDirectory("hkmini-ai-test").toFile()
+        try {
+            val modelsDir = File(tempRoot, "Models").apply { mkdirs() }
+            val completedModel = File(modelsDir, "qwen3-8b-q4.gguf").apply {
+                writeBytes(ByteArray(30 * 1024 * 1024 / 1024) { 2 }) // small test weight with .gguf ext
+            }
+            val incompleteDownload = File(modelsDir, "qwen3-14b.gguf.incomplete").apply {
+                writeBytes(ByteArray(4096) { 3 })
+            }
+
+            val items = StorageScannerEngine.scanDirectory(tempRoot, File(tempRoot, "Download"))
+
+            val aiItems = items.filter { it.category == StorageCategory.AI_JUNK }
+            assertEquals(1, aiItems.size)
+            assertEquals(incompleteDownload.absolutePath, aiItems.first().path)
+            assertTrue(items.none { it.path == completedModel.absolutePath })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

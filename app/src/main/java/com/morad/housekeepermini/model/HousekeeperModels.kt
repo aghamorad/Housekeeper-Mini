@@ -34,11 +34,19 @@ data class DeviceVitals(
 }
 
 enum class StorageCategory(val title: String, val subtitle: String) {
+    AI_JUNK("AI Junk", "Aborted AI model downloads & temp fragments — finished models are protected"),
     APK("Leftover Installers", "Downloaded .apk files you probably already installed"),
     LARGE("Large Files", "Files over 25 MB taking up space"),
     DUPLICATE("Duplicates", "Exact copies of the same file"),
     OLD_DOWNLOAD("Old Downloads", "Files in Downloads untouched for 30+ days")
 }
+
+data class DetectedVpnClient(
+    val displayName: String,
+    val packageName: String,
+    val installed: Boolean,
+    val versionName: String = ""
+)
 
 data class StorageItem(
     val path: String,

@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.morad.housekeepermini.BuildConfig
+import com.morad.housekeepermini.model.DetectedVpnClient
 import com.morad.housekeepermini.model.RouteProbeResult
 import com.morad.housekeepermini.model.SpeedTestResult
 import com.morad.housekeepermini.model.TrackedRepoApp
@@ -69,6 +70,29 @@ object NetworkAndUpdateEngine {
             localIp = ip,
             dnsServers = dns
         )
+    }
+
+    fun detectInstalledVpnClients(context: Context): List<DetectedVpnClient> {
+        val pm = context.packageManager
+        val known = listOf(
+            "Surfshark" to "com.surfshark.vpnclient.android",
+            "Windscribe" to "com.windscribe.vpn",
+            "ExpressVPN" to "com.expressvpn.vpn",
+            "AmneziaVPN" to "org.amnezia.vpn"
+        )
+        return known.map { (name, pkg) ->
+            val version = try {
+                pm.getPackageInfo(pkg, 0).versionName ?: ""
+            } catch (_: Exception) {
+                null
+            }
+            DetectedVpnClient(
+                displayName = name,
+                packageName = pkg,
+                installed = version != null,
+                versionName = version ?: ""
+            )
+        }
     }
 
     fun runRouteSweep(customLanHost: String): List<RouteProbeResult> {

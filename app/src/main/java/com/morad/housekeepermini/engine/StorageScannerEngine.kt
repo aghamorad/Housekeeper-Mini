@@ -20,6 +20,32 @@ object StorageScannerEngine {
     private const val OLD_DOWNLOAD_DAYS = 30L
     private const val MAX_HASH_SIZE_BYTES = 200L * 1024L * 1024L
 
+    private val MODEL_WEIGHT_EXTENSIONS = setOf(
+        "gguf", "ggml", "safetensors", "onnx", "tflite", "mlmodel", "ckpt", "npz", "pt", "pth"
+    )
+
+    private val AI_JUNK_SUFFIXES = listOf(
+        ".incomplete", ".part", ".download", ".tmp", ".lock"
+    )
+
+    fun openSystemStorageManager(context: Context): Boolean {
+        val intents = listOf(
+            Intent("android.os.storage.action.MANAGE_STORAGE"),
+            Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in intents) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                // Try next fallback intent for Quest / TV
+            }
+        }
+        return false
+    }
+
     fun hasFullStorageAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
@@ -62,6 +88,7 @@ object StorageScannerEngine {
     internal fun scanDirectory(root: File, downloadsDir: File? = null): List<StorageItem> {
         if (!root.exists() || !root.canRead()) return emptyList()
 
+        val aiJunk = mutableListOf<StorageItem>()
         val apks = mutableListOf<StorageItem>()
         val large = mutableListOf<StorageItem>()
         val oldDownloads = mutableListOf<StorageItem>()
@@ -83,7 +110,48 @@ object StorageScannerEngine {
             if (len <= 0L) return@walkSafe
             val name = file.name
             val lower = name.lowercase()
+            val ext = lower.substringAfterLast('.', "")
             val mod = file.lastModified()
+            val relParent = relativeParent(file)
+            val parentLower = relParent.lowercase()
+
+            // Strictly protect completed local AI model weights (.gguf, .safetensors, etc.)
+            // so Large Files and Old Downloads never offer to delete downloaded models.
+            val isCompletedModelWeight = ext in MODEL_WEIGHT_EXTENSIONS ||
+                (ext == "bin" && len >= 8L * 1024L * 1024L && (parentLower.contains("model") || parentLower.contains("llm") || parentLower.contains("ai") || parentLower.contains("huggingface")))
+            if (isCompletedModelWeight) {
+                return@walkSafe
+            }
+
+            // Catch aborted local AI download fragments & runtime temp clutter.
+            val isAiFragment = AI_JUNK_SUFFIXES.any { lower.endsWith(it) } || lower.contains("-partial")
+            val looksAiRelated = lower.contains("gguf") ||
+                lower.contains("safetensors") ||
+                lower.contains("mlx") ||
+                lower.contains("llama") ||
+                lower.contains("qwen") ||
+                lower.contains("ollama") ||
+                lower.contains("huggingface") ||
+                parentLower.contains("model") ||
+                parentLower.contains("llm") ||
+                parentLower.contains("ollama") ||
+                parentLower.contains("huggingface") ||
+                parentLower.contains("pocketpal") ||
+                parentLower.contains("whisper")
+
+            if (isAiFragment && (looksAiRelated || len >= 1024L * 1024L)) {
+                aiJunk.add(
+                    StorageItem(
+                        path = file.absolutePath,
+                        name = name,
+                        sizeBytes = len,
+                        modifiedMs = mod,
+                        category = StorageCategory.AI_JUNK,
+                        detail = "Incomplete download / temp fragment • $relParent"
+                    )
+                )
+                return@walkSafe
+            }
 
             if (lower.endsWith(".apk")) {
                 apks.add(
@@ -93,7 +161,7 @@ object StorageScannerEngine {
                         sizeBytes = len,
                         modifiedMs = mod,
                         category = StorageCategory.APK,
-                        detail = relativeParent(file)
+                        detail = relParent
                     )
                 )
             }
@@ -106,7 +174,7 @@ object StorageScannerEngine {
                         sizeBytes = len,
                         modifiedMs = mod,
                         category = StorageCategory.LARGE,
-                        detail = relativeParent(file)
+                        detail = relParent
                     )
                 )
             }
@@ -124,7 +192,7 @@ object StorageScannerEngine {
                         sizeBytes = len,
                         modifiedMs = mod,
                         category = StorageCategory.OLD_DOWNLOAD,
-                        detail = "Untouched for $days days • ${relativeParent(file)}"
+                        detail = "Untouched for $days days • $relParent"
                     )
                 )
             }
@@ -162,7 +230,8 @@ object StorageScannerEngine {
             }
         }
 
-        return (apks.sortedByDescending { it.sizeBytes } +
+        return (aiJunk.sortedByDescending { it.sizeBytes } +
+            apks.sortedByDescending { it.sizeBytes } +
             duplicates.sortedByDescending { it.sizeBytes } +
             large.sortedByDescending { it.sizeBytes }.take(80) +
             oldDownloads.sortedByDescending { it.sizeBytes }.take(80))

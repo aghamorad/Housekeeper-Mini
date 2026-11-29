@@ -9,7 +9,14 @@
   - **"Made by Morad"** in the Home header, NavigationRail, and About/Updates card.
   - **Self-Updater + Obtainium-style GitHub App Updater:** Checks GitHub Releases for `aghamorad/Housekeeper-Mini` and any user-added `owner/repo` APK releases.
 
-## Current State (2026-11-28)
+## Current State (2026-11-29) — `v0.4.2` (`versionCode = 6`)
+- Propagated all applicable **Housekeeper 0.38.7** improvements to Android & Meta Quest:
+  - **AI Junk Section + Model Weight Protection (`StorageScannerEngine.kt`, `HousekeeperModels.kt`, `StorageScannerEngineTest.kt`):** Detects aborted local AI model downloads & temp fragments (`*.incomplete`, `*-partial*`, `*.part`, `*.tmp`, `*.download`, `*.lock`) under `StorageCategory.AI_JUNK` and includes them in 1-tap **Select Safe**, while strictly protecting finished local AI weights (`.gguf`, `.safetensors`, `.onnx`, `.tflite`, `.mlmodel`, `.ckpt`, `.npz`) so Large Files / Old Downloads never touch downloaded models.
+  - **Purgeable & Cached Storage Card (`StorageScreen`, `StorageScannerEngine.openSystemStorageManager`):** Shows live free space, aggregated app caches, and a 1-tap **Open Android Storage Manager** button (with Meta Quest / Android TV fallback intents).
+  - **Detected VPN Clients Row (`NetworkAndUpdateEngine.detectInstalledVpnClients`, `NetworkScreen`):** Automatically detects installed **Surfshark**, **Windscribe**, **ExpressVPN**, and **AmneziaVPN** packages with their live version names while keeping direct non-destructive Surfshark cluster probes intact.
+  - Preserves trademark rich maroon/oxblood Dark & warm parchment Light Material 3 theme (`10–28dp` rounded shapes), full Cloudflare Clean VPN studio, Speed Test, Obtainium-style APK updater, and `"Made by Morad"`.
+
+## Previous State (2026-11-28) — `v0.4.1` (`versionCode = 5`) / `v0.4.0` (`versionCode = 4`)
 - Built and verified `v0.4.0` (`versionCode = 4`) aligned with macOS **Housekeeper 0.37.0**:
   - **Sleek Obsidian-Glass & Ruby-Oxblood Palette + Rounded Shapes (`Theme.kt`):** Replaced flat dark brown surfaces (`#260C10`/`#331D21`) with sleek obsidian-neutral dark ground (`#121114`), frosted dark surfaces (`#1E1C22`), alabaster light ground (`#F6F5F7`), vibrant ruby-oxblood jewel accents (`#F27266`/`#B2262A`), and generous Material 3 rounded corners (`14dp`/`20dp`/`24dp`/`28dp`).
   - **Direct Non-Destructive Surfshark Server Reachability (`NetworkAndUpdateEngine.kt`):** Route Sweep now directly probes nearby Surfshark clusters (Turkey, UAE, Germany, Netherlands on TCP `443`/`1443` with 2.2s hard timeout) alongside Cloudflare, Google, GitHub, and custom LAN host — never disturbing the active VPN.

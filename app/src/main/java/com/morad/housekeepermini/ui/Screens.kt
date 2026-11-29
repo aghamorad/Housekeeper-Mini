@@ -328,6 +328,35 @@ fun StorageScreen(
         }
 
         item {
+            val totalAppCache = state.apps.sumOf { it.cacheBytes }
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Purgeable & Cached Storage",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = buildString {
+                            append("Free now: ${formatBytes(context, state.vitals.freeStorageBytes)}")
+                            if (totalAppCache > 0L) {
+                                append(" • App caches: ${formatBytes(context, totalAppCache)}")
+                            }
+                            append(". Android & Meta Quest hold purgeable system and app caches safely managed by Storage Manager.")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(
+                        onClick = { StorageScannerEngine.openSystemStorageManager(context) }
+                    ) {
+                        Text("Open Android Storage Manager")
+                    }
+                }
+            }
+        }
+
+        item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1049,6 +1078,18 @@ fun NetworkScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("Network: ${state.networkSummary.transportLabel} • IP: ${state.networkSummary.localIp}")
                     Text("DNS: ${state.networkSummary.dnsServers}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val installedVpns = state.detectedVpnClients.filter { it.installed }
+                    if (installedVpns.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Detected VPNs: " + installedVpns.joinToString(" · ") {
+                                if (it.versionName.isNotBlank()) "${it.displayName} v${it.versionName}" else it.displayName
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedTextField(
                         value = state.customLanHost,
