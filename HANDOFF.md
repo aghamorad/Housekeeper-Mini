@@ -9,7 +9,12 @@
   - **"Made by Morad"** in the Home header, NavigationRail, and About/Updates card.
   - **Self-Updater + Obtainium-style GitHub App Updater:** Checks GitHub Releases for `aghamorad/Housekeeper-Mini` and any user-added `owner/repo` APK releases.
 
-## Current State (2026-11-29) — `v0.4.2` (`versionCode = 6`)
+## Current State (2026-12-17) — `v0.4.3` (`versionCode = 7`)
+- **Offline Device Checkup (`ui/DeviceReview.kt`, `ui/Screens.kt`, `DeviceReviewTest.kt`):**
+  - Added expandable **Check my device** card inside `OverviewScreen` summarizing storage headroom (`>= 10%` vs `< 10%`), broad file / usage permission status with a direct **Review permissions** shortcut, flagged permission count, and optional external GGUF model suggestion (`Qwen2.5-1.5B-Instruct` or `Qwen2.5-0.5B-Instruct`) with a safe browser link.
+  - Added unit tests in `DeviceReviewTest.kt` and bumped `versionName = "0.4.3"` (`versionCode = 7`), triggering `.github/workflows/release-apk.yml` on tag `v0.4.3`.
+
+## Previous State (2026-11-29) — `v0.4.2` (`versionCode = 6`)
 - Propagated all applicable **Housekeeper 0.38.7** improvements to Android & Meta Quest:
   - **AI Junk Section + Model Weight Protection (`StorageScannerEngine.kt`, `HousekeeperModels.kt`, `StorageScannerEngineTest.kt`):** Detects aborted local AI model downloads & temp fragments (`*.incomplete`, `*-partial*`, `*.part`, `*.tmp`, `*.download`, `*.lock`) under `StorageCategory.AI_JUNK` and includes them in 1-tap **Select Safe**, while strictly protecting finished local AI weights (`.gguf`, `.safetensors`, `.onnx`, `.tflite`, `.mlmodel`, `.ckpt`, `.npz`) so Large Files / Old Downloads never touch downloaded models.
   - **Purgeable & Cached Storage Card (`StorageScreen`, `StorageScannerEngine.openSystemStorageManager`):** Shows live free space, aggregated app caches, and a 1-tap **Open Android Storage Manager** button (with Meta Quest / Android TV fallback intents).

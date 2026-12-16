@@ -89,6 +89,7 @@ fun OverviewScreen(
 ) {
     val context = LocalContext.current
     val v = state.vitals
+    var showReview by remember { mutableStateOf(false) }
     var mascotTapped by remember { mutableStateOf(false) }
     val mascotScale by animateFloatAsState(
         targetValue = if (mascotTapped) 1.09f else 1.0f,
@@ -164,6 +165,39 @@ fun OverviewScreen(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                     )
+                }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(
+                    onClick = { showReview = !showReview },
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                ) { Text(if (showReview) "Hide checkup" else "Check my device") }
+                androidx.compose.animation.AnimatedVisibility(visible = showReview) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(DeviceReview.storage(v.freeStorageBytes, v.totalStorageBytes))
+                        if (v.totalRamBytes > 0) {
+                            Text(DeviceReview.permissions(state.hasFullStorageAccess, state.hasUsageAccess))
+                            if (!state.isScanningApps && state.apps.isNotEmpty()) {
+                                Text("Apps flagged for permission review: ${state.privacyFindings.size}. A permission alone does not mean an app is harmful.")
+                            }
+                            OutlinedButton(onClick = { onNavigate(NavTab.PRIVACY) }) { Text("Review permissions") }
+                            val model = DeviceReview.model(v.totalRamBytes, v.freeStorageBytes)
+                            if (model != null) {
+                                Text("Optional local chat in a separate GGUF app: $model, Q4_K_M. Mini cannot run this model itself.")
+                                var failed by remember { mutableStateOf(false) }
+                                OutlinedButton(onClick = {
+                                    val page = android.net.Uri.parse("https://huggingface.co/bartowski/$model-GGUF/tree/main")
+                                    failed = runCatching {
+                                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, page))
+                                    }.isFailure
+                                }) { Text("See model downloads") }
+                                if (failed) Text("No browser could open the download page.")
+                            }
+                        }
+                    }
                 }
             }
         }
