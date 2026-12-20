@@ -42,7 +42,7 @@ data class HousekeeperUiState(
     val privacyFindings: List<PrivacyFinding> = emptyList(),
     val networkSummary: NetworkSummary = NetworkSummary(false, "Checking…", "—", "—"),
     val detectedVpnClients: List<DetectedVpnClient> = emptyList(),
-    val customLanHost: String = "192.168.1.81:8081",
+    val customLanHost: String = "",
     val isProbingRoutes: Boolean = false,
     val routeResults: List<RouteProbeResult> = emptyList(),
     val isRunningSpeedTest: Boolean = false,
