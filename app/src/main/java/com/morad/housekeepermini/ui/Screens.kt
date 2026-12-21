@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CleaningServices
@@ -55,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.morad.housekeepermini.BuildConfig
 import com.morad.housekeepermini.R
@@ -74,12 +74,43 @@ import com.morad.housekeepermini.engine.AppsAndPrivacyEngine
 import com.morad.housekeepermini.engine.CloudflareVpnEngine
 import com.morad.housekeepermini.engine.StorageScannerEngine
 import com.morad.housekeepermini.model.NavTab
-import com.morad.housekeepermini.model.StorageCategory
 import com.morad.housekeepermini.model.UpdateState
 import com.morad.housekeepermini.model.formatBytes
 import com.morad.housekeepermini.model.formatLastUsed
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.log10
+
+@Composable
+private fun PagerBar(
+    page: Int,
+    totalPages: Int,
+    onPageChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (totalPages <= 1) return
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedButton(
+            onClick = { onPageChange((page - 1).coerceAtLeast(0)) },
+            enabled = page > 0,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+        ) { Text("Prev") }
+        Text(
+            text = "${page + 1} / $totalPages",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton(
+            onClick = { onPageChange((page + 1).coerceAtMost(totalPages - 1)) },
+            enabled = page < totalPages - 1,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+        ) { Text("Next") }
+    }
+}
 
 @Composable
 fun OverviewScreen(
@@ -107,195 +138,171 @@ fun OverviewScreen(
         label = "StorageProgress"
     )
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    if (showReview) {
+        AlertDialog(
+            onDismissRequest = { showReview = false },
+            title = { Text("Device Checkup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(DeviceReview.storage(v.freeStorageBytes, v.totalStorageBytes))
+                    if (v.totalRamBytes > 0) {
+                        Text(DeviceReview.permissions(state.hasFullStorageAccess, state.hasUsageAccess))
+                        if (!state.isScanningApps && state.apps.isNotEmpty()) {
+                            Text("Apps flagged for permission review: ${state.privacyFindings.size}. A permission alone does not mean an app is harmful.")
+                        }
+                        val model = DeviceReview.model(v.totalRamBytes, v.freeStorageBytes)
+                        if (model != null) {
+                            Text("Optional local chat in a separate GGUF app: $model, Q4_K_M.")
+                            var failed by remember { mutableStateOf(false) }
+                            OutlinedButton(onClick = {
+                                val page = android.net.Uri.parse("https://huggingface.co/bartowski/$model-GGUF/tree/main")
+                                failed = runCatching {
+                                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, page))
+                                }.isFailure
+                            }) { Text("See model downloads") }
+                            if (failed) Text("No browser could open the download page.")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showReview = false
+                    onNavigate(NavTab.PRIVACY)
+                }) { Text("Review Permissions") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReview = false }) { Text("Close") }
+            }
+        )
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                )
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.mascot_octopus),
-                            contentDescription = "Housekeeper Octopus",
-                            modifier = Modifier
-                                .size(54.dp)
-                                .graphicsLayer(
-                                    scaleX = mascotScale,
-                                    scaleY = mascotScale,
-                                    rotationZ = if (mascotTapped) -5f else 0f
-                                )
-                                .clickable { mascotTapped = !mascotTapped }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.mascot_octopus),
+                        contentDescription = "Housekeeper Octopus",
+                        modifier = Modifier
+                            .size(46.dp)
+                            .graphicsLayer(
+                                scaleX = mascotScale,
+                                scaleY = mascotScale,
+                                rotationZ = if (mascotTapped) -5f else 0f
+                            )
+                            .clickable { mascotTapped = !mascotTapped }
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = v.deviceName.ifBlank { "Android Device" },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = v.deviceName.ifBlank { "Android Device" },
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = buildString {
-                                    append(v.androidVersion)
-                                    if (v.isQuestOrVr) append(" • Meta Quest Mode")
-                                    append(" • ${v.cpuAbi}")
-                                },
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                        FilledTonalButton(onClick = onRefresh) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Refresh")
-                        }
+                        Text(
+                            text = buildString {
+                                append(v.androidVersion)
+                                if (v.isQuestOrVr) append(" • Quest")
+                                append(" • ${v.cpuAbi}")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Housekeeper Mini v${BuildConfig.VERSION_NAME} • Made by Morad",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                    )
-                }
-            }
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(
-                    onClick = { showReview = !showReview },
-                    modifier = Modifier.fillMaxWidth().height(52.dp)
-                ) { Text(if (showReview) "Hide checkup" else "Check my device") }
-                androidx.compose.animation.AnimatedVisibility(visible = showReview) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(DeviceReview.storage(v.freeStorageBytes, v.totalStorageBytes))
-                        if (v.totalRamBytes > 0) {
-                            Text(DeviceReview.permissions(state.hasFullStorageAccess, state.hasUsageAccess))
-                            if (!state.isScanningApps && state.apps.isNotEmpty()) {
-                                Text("Apps flagged for permission review: ${state.privacyFindings.size}. A permission alone does not mean an app is harmful.")
-                            }
-                            OutlinedButton(onClick = { onNavigate(NavTab.PRIVACY) }) { Text("Review permissions") }
-                            val model = DeviceReview.model(v.totalRamBytes, v.freeStorageBytes)
-                            if (model != null) {
-                                Text("Optional local chat in a separate GGUF app: $model, Q4_K_M. Mini cannot run this model itself.")
-                                var failed by remember { mutableStateOf(false) }
-                                OutlinedButton(onClick = {
-                                    val page = android.net.Uri.parse("https://huggingface.co/bartowski/$model-GGUF/tree/main")
-                                    failed = runCatching {
-                                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, page))
-                                    }.isFailure
-                                }) { Text("See model downloads") }
-                                if (failed) Text("No browser could open the download page.")
-                            }
-                        }
+                    FilledTonalButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
                     }
                 }
             }
         }
 
-        item {
-            Card {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Memory, contentDescription = null)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Memory (RAM)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { animatedRamProgress },
-                        modifier = Modifier.fillMaxWidth().height(10.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "${formatBytes(context, v.availRamBytes)} free of ${formatBytes(context, v.totalRamBytes)}",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
+        Card {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Memory, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Memory (RAM)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(progress = { animatedRamProgress }, modifier = Modifier.fillMaxWidth().height(8.dp))
+                Spacer(modifier = Modifier.height(4.dp))
+                Text("${formatBytes(context, v.availRamBytes)} free of ${formatBytes(context, v.totalRamBytes)}", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        Card {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Storage, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Internal Storage", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(progress = { animatedStorageProgress }, modifier = Modifier.fillMaxWidth().height(8.dp))
+                Spacer(modifier = Modifier.height(4.dp))
+                Text("${formatBytes(context, v.freeStorageBytes)} free of ${formatBytes(context, v.totalStorageBytes)}", style = MaterialTheme.typography.bodyMedium)
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(onClick = { onNavigate(NavTab.STORAGE) }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.CleaningServices, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Review Clutter (${state.storageItems.size})")
                 }
             }
         }
 
-        item {
-            Card {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Storage, contentDescription = null)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Internal Storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { animatedStorageProgress },
-                        modifier = Modifier.fillMaxWidth().height(10.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "${formatBytes(context, v.freeStorageBytes)} free of ${formatBytes(context, v.totalStorageBytes)}",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(onClick = { onNavigate(NavTab.STORAGE) }) {
-                        Icon(Icons.Outlined.CleaningServices, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Review Clutter (${state.storageItems.size} found)")
-                    }
-                }
-            }
-        }
-
-        item {
-            Card {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Battery & Temperature", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
+        Card {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Battery & Thermal", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     val batText = if (v.batteryPercent >= 0) {
-                        "${v.batteryPercent}%${if (v.isCharging) " (Charging)" else ""} • ${v.batteryTempC}°C • ${v.thermalLabel}"
+                        "${v.batteryPercent}%${if (v.isCharging) " • Charging" else ""} • ${v.batteryTempC}°C • ${v.thermalLabel}"
                     } else {
                         "Thermal: ${v.thermalLabel}"
                     }
-                    Text(batText, style = MaterialTheme.typography.bodyLarge)
+                    Text(batText, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                FilledTonalButton(
-                    modifier = Modifier.weight(1f).height(52.dp),
-                    onClick = { onNavigate(NavTab.APPS) }
-                ) {
-                    Text("Apps (${state.apps.size})")
-                }
-                FilledTonalButton(
-                    modifier = Modifier.weight(1f).height(52.dp),
-                    onClick = { onNavigate(NavTab.PRIVACY) }
-                ) {
-                    Text("Privacy (${state.privacyFindings.size})")
-                }
-                FilledTonalButton(
-                    modifier = Modifier.weight(1f).height(52.dp),
-                    onClick = { onNavigate(NavTab.NETWORK) }
-                ) {
-                    Text("Speed Test")
-                }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilledTonalButton(modifier = Modifier.weight(1f).height(46.dp), onClick = { onNavigate(NavTab.APPS) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text("Apps (${state.apps.size})", maxLines = 1)
+            }
+            FilledTonalButton(modifier = Modifier.weight(1f).height(46.dp), onClick = { onNavigate(NavTab.PRIVACY) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text("Privacy (${state.privacyFindings.size})", maxLines = 1)
+            }
+            FilledTonalButton(modifier = Modifier.weight(1f).height(46.dp), onClick = { onNavigate(NavTab.NETWORK) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text("Network", maxLines = 1)
             }
         }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        FilledTonalButton(
+            onClick = { showReview = true },
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("Check my device") }
     }
 }
 
@@ -310,6 +317,11 @@ fun StorageScreen(
 ) {
     val context = LocalContext.current
     var showConfirm by remember { mutableStateOf(false) }
+    var page by remember { mutableIntStateOf(0) }
+    val perPage = 3
+    val totalPages = ceil(state.storageItems.size / perPage.toDouble()).toInt().coerceAtLeast(1)
+    val safePage = page.coerceIn(0, totalPages - 1)
+    val slice = state.storageItems.drop(safePage * perPage).take(perPage)
 
     if (showConfirm) {
         val selectedBytes = state.storageItems
@@ -328,9 +340,7 @@ fun StorageScreen(
                         showConfirm = false
                         onDeleteSelected()
                     }
-                ) {
-                    Text("Remove Selected")
-                }
+                ) { Text("Remove Selected") }
             },
             dismissButton = {
                 TextButton(onClick = { showConfirm = false }) { Text("Cancel") }
@@ -338,146 +348,116 @@ fun StorageScreen(
         )
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (!state.hasFullStorageAccess) {
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            "Allow Storage Access to see all Downloads, APKs, and duplicates.",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(onClick = { StorageScannerEngine.openStoragePermissionSettings(context) }) {
-                            Text("Grant Storage Access")
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            val totalAppCache = state.apps.sumOf { it.cacheBytes }
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        "Purgeable & Cached Storage",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = buildString {
-                            append("Free now: ${formatBytes(context, state.vitals.freeStorageBytes)}")
-                            if (totalAppCache > 0L) {
-                                append(" • App caches: ${formatBytes(context, totalAppCache)}")
-                            }
-                            append(". Android & Meta Quest hold purgeable system and app caches safely managed by Storage Manager.")
-                        },
+                        "Grant Storage Access to scan clutter.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        modifier = Modifier.weight(1f)
                     )
-                    FilledTonalButton(
-                        onClick = { StorageScannerEngine.openSystemStorageManager(context) }
-                    ) {
-                        Text("Open Android Storage Manager")
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(onClick = { StorageScannerEngine.openStoragePermissionSettings(context) }) {
+                        Text("Allow")
                     }
                 }
             }
         }
 
-        item {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalButton(onClick = onScan, enabled = !state.isScanningStorage) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (state.isScanningStorage) "Scanning…" else "Scan")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Free: ${formatBytes(context, state.vitals.freeStorageBytes)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    val totalAppCache = state.apps.sumOf { it.cacheBytes }
+                    if (totalAppCache > 0L) {
+                        Text("App caches: ${formatBytes(context, totalAppCache)}", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-                OutlinedButton(onClick = onSelectSafe, enabled = state.storageItems.isNotEmpty()) {
-                    Text("Select Safe")
+                FilledTonalButton(onClick = { StorageScannerEngine.openSystemStorageManager(context) }) {
+                    Text("Caches")
                 }
-                if (state.selectedPaths.isNotEmpty()) {
-                    TextButton(onClick = onClearSelection) { Text("Clear") }
-                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilledTonalButton(onClick = onScan, enabled = !state.isScanningStorage) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(if (state.isScanningStorage) "Scanning…" else "Scan")
+            }
+            OutlinedButton(onClick = onSelectSafe, enabled = state.storageItems.isNotEmpty()) {
+                Text("Select Safe")
+            }
+            if (state.selectedPaths.isNotEmpty()) {
+                TextButton(onClick = onClearSelection) { Text("Clear") }
             }
         }
 
         if (state.selectedPaths.isNotEmpty()) {
-            item {
-                val totalSelected = state.storageItems
-                    .filter { it.path in state.selectedPaths }
-                    .sumOf { it.sizeBytes }
-                Button(
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    onClick = { showConfirm = true }
-                ) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Remove ${state.selectedPaths.size} item(s) • ${formatBytes(context, totalSelected)}")
-                }
+            val totalSelected = state.storageItems
+                .filter { it.path in state.selectedPaths }
+                .sumOf { it.sizeBytes }
+            Button(
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                onClick = { showConfirm = true }
+            ) {
+                Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Remove ${state.selectedPaths.size} (${formatBytes(context, totalSelected)})")
             }
         }
 
-        if (state.isScanningStorage) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(24.dp),
-                    horizontalArrangement = Arrangement.Center
-                ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.isScanningStorage) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
-            }
-        } else if (state.storageItems.isEmpty()) {
-            item {
+            } else if (state.storageItems.isEmpty()) {
                 Card {
-                    Column(modifier = Modifier.padding(20.dp)) {
+                    Column(modifier = Modifier.padding(18.dp)) {
                         Text("Storage looks tidy!", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text("No leftover APKs, duplicates, or oversized clutter were found.")
                     }
                 }
-            }
-        } else {
-            for (category in StorageCategory.entries) {
-                val group = state.storageItems.filter { it.category == category }
-                if (group.isEmpty()) continue
-                item {
-                    Text(
-                        text = "${category.title} (${group.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                    Text(
-                        text = category.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                items(group, key = { it.path }) { item ->
+            } else {
+                slice.forEach { item ->
                     val checked = item.path in state.selectedPaths
                     Card(onClick = { onTogglePath(item.path) }) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(checked = checked, onCheckedChange = { onTogglePath(item.path) })
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(item.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${formatBytes(context, item.sizeBytes)} • ${item.detail}",
+                                    "${item.category.title} • ${formatBytes(context, item.sizeBytes)}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -485,6 +465,8 @@ fun StorageScreen(
                 }
             }
         }
+
+        PagerBar(page = safePage, totalPages = totalPages, onPageChange = { page = it })
     }
 }
 
@@ -497,6 +479,7 @@ fun AppsScreen(
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var unusedOnly by remember { mutableStateOf(false) }
+    var page by remember { mutableIntStateOf(0) }
 
     val thirtyDaysMs = 30L * 24L * 60L * 60L * 1000L
     val now = remember(state.apps) { System.currentTimeMillis() }
@@ -510,117 +493,102 @@ fun AppsScreen(
             matchesQuery && matchesUnused
         }
     }
+    val perPage = 3
+    val totalPages = ceil(filteredApps.size / perPage.toDouble()).toInt().coerceAtLeast(1)
+    val safePage = page.coerceIn(0, totalPages - 1)
+    val slice = filteredApps.drop(safePage * perPage).take(perPage)
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Installed Apps (${filteredApps.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            FilledTonalButton(onClick = onRefresh, enabled = !state.isScanningApps, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+            }
+        }
+
         if (!state.hasUsageAccess) {
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Enable Usage Access for sizes.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(onClick = { AppsAndPrivacyEngine.openUsageAccessSettings(context) }) { Text("Enable") }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = {
+                searchQuery = it
+                page = 0
+            },
+            label = { Text("Search apps") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (state.hasUsageAccess) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !unusedOnly, onClick = { unusedOnly = false; page = 0 }, label = { Text("All") })
+                FilterChip(selected = unusedOnly, onClick = { unusedOnly = true; page = 0 }, label = { Text("Unused 30d+") })
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            slice.forEach { app ->
+                Card {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(app.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            "Grant Usage Access to see app cache sizes and last-used dates.",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
+                            "${formatBytes(context, app.totalBytes)} • ${formatLastUsed(app.lastUsedMs)} • v${app.versionName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(onClick = { AppsAndPrivacyEngine.openUsageAccessSettings(context) }) {
-                            Text("Enable Usage Access")
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilledTonalButton(
+                                onClick = { AppsAndPrivacyEngine.openAppDetails(context, app.packageName) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text("Storage") }
+                            OutlinedButton(
+                                onClick = { onBackupApk(app) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Backup")
+                            }
+                            Button(
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = androidx.compose.ui.graphics.Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                onClick = { AppsAndPrivacyEngine.requestUninstall(context, app.packageName) }
+                            ) { Text("Remove") }
                         }
                     }
                 }
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Installed Apps (${filteredApps.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                FilledTonalButton(onClick = onRefresh, enabled = !state.isScanningApps) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Refresh")
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = { Text("Search apps") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (state.hasUsageAccess) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !unusedOnly,
-                        onClick = { unusedOnly = false },
-                        label = { Text("All") }
-                    )
-                    FilterChip(
-                        selected = unusedOnly,
-                        onClick = { unusedOnly = true },
-                        label = { Text("Unused 30d+") }
-                    )
-                }
-            }
-        }
-
-        items(filteredApps, key = { it.packageName }) { app ->
-            Card {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(app.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${formatBytes(context, app.totalBytes)} total" +
-                                    if (app.cacheBytes > 0) " (${formatBytes(context, app.cacheBytes)} cache)" else "",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                "${formatLastUsed(app.lastUsedMs)} • v${app.versionName}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = { AppsAndPrivacyEngine.openAppDetails(context, app.packageName) }) {
-                            Text("Storage")
-                        }
-                        OutlinedButton(onClick = { onBackupApk(app) }) {
-                            Icon(Icons.Outlined.Download, contentDescription = null)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Backup")
-                        }
-                        Button(
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = androidx.compose.ui.graphics.Color.White
-                            ),
-                            onClick = { AppsAndPrivacyEngine.requestUninstall(context, app.packageName) }
-                        ) {
-                            Text("Uninstall")
-                        }
-                    }
-                }
-            }
-        }
+        PagerBar(page = safePage, totalPages = totalPages, onPageChange = { page = it })
     }
 }
 
@@ -630,64 +598,70 @@ fun PrivacyScreen(
     onRefresh: () -> Unit
 ) {
     val context = LocalContext.current
+    var page by remember { mutableIntStateOf(0) }
+    val perPage = 4
+    val totalPages = ceil(state.privacyFindings.size / perPage.toDouble()).toInt().coerceAtLeast(1)
+    val safePage = page.coerceIn(0, totalPages - 1)
+    val slice = state.privacyFindings.drop(safePage * perPage).take(perPage)
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Privacy Doctor", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Apps holding sensitive permissions (Camera, Mic, Location, Installs).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                FilledTonalButton(onClick = onRefresh) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Audit")
-                }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Privacy Doctor", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Apps holding Camera, Mic, Location, or Install rights.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(onClick = onRefresh) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Audit")
             }
         }
 
-        if (state.privacyFindings.isEmpty()) {
-            item {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.privacyFindings.isEmpty()) {
                 Card {
-                    Column(modifier = Modifier.padding(20.dp)) {
+                    Column(modifier = Modifier.padding(18.dp)) {
                         Icon(Icons.Outlined.Security, contentDescription = null)
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text("No user apps hold sensitive permissions right now.")
                     }
                 }
-            }
-        } else {
-            items(state.privacyFindings, key = { it.packageName }) { finding ->
-                Card {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(finding.appLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(finding.summary, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FilledTonalButton(onClick = { AppsAndPrivacyEngine.openAppDetails(context, finding.packageName) }) {
-                            Text("Review")
+            } else {
+                slice.forEach { finding ->
+                    Card {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(finding.appLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(finding.summary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            FilledTonalButton(onClick = { AppsAndPrivacyEngine.openAppDetails(context, finding.packageName) }) {
+                                Text("Review")
+                            }
                         }
                     }
                 }
             }
         }
+
+        PagerBar(page = safePage, totalPages = totalPages, onPageChange = { page = it })
     }
 }
 
@@ -716,8 +690,12 @@ fun NetworkScreen(
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    var cfSubTab by remember { mutableStateOf(0) } // 0 = AmneziaWG WARP, 1 = Token & Clean IPs
+    var netSubTab by remember { mutableIntStateOf(0) } // 0=VPN, 1=Speed, 2=Routes, 3=Updates
+    var cfSubTab by remember { mutableIntStateOf(0) } // 0=WARP, 1=Token & Clean IPs
+    var routesPage by remember { mutableIntStateOf(0) }
+    var updatesPage by remember { mutableIntStateOf(0) }
     var showAddRepoDialog by remember { mutableStateOf(false) }
+    var showMoreAppsDialog by remember { mutableStateOf(false) }
     var repoInput by remember { mutableStateOf("") }
     var packageInput by remember { mutableStateOf("") }
 
@@ -727,10 +705,7 @@ fun NetworkScreen(
             title = { Text("Add GitHub App") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Paste any GitHub repo that publishes APK releases (Obtainium-style).",
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    Text("Paste any GitHub repo that publishes APK releases.", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(
                         value = repoInput,
                         onValueChange = { repoInput = it },
@@ -742,7 +717,7 @@ fun NetworkScreen(
                     OutlinedTextField(
                         value = packageInput,
                         onValueChange = { packageInput = it },
-                        label = { Text("Package ID (optional, for version check)") },
+                        label = { Text("Package ID (optional)") },
                         placeholder = { Text("dev.imranr.obtainium") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -755,532 +730,329 @@ fun NetworkScreen(
                     repoInput = ""
                     packageInput = ""
                     showAddRepoDialog = false
-                }) {
-                    Text("Add")
-                }
+                }) { Text("Add") }
             },
-            dismissButton = {
-                TextButton(onClick = { showAddRepoDialog = false }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { showAddRepoDialog = false }) { Text("Cancel") } }
         )
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            Card {
-                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Security, contentDescription = null)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("Cloudflare Clean VPN", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Free AmneziaWG WARP configs or Clean Cloudflare IP VLESS scanner",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = cfSubTab == 0,
-                            onClick = { cfSubTab = 0 },
-                            label = { Text("AmneziaWG WARP (Free)") }
-                        )
-                        FilterChip(
-                            selected = cfSubTab == 1,
-                            onClick = { cfSubTab = 1 },
-                            label = { Text("Token & Clean IPs") }
-                        )
-                    }
-
-                    AnimatedContent(
-                        targetState = cfSubTab,
-                        transitionSpec = {
-                            fadeIn(animationSpec = tween(180)).togetherWith(fadeOut(animationSpec = tween(130)))
-                        },
-                        label = "CfVpnModeTransition"
-                    ) { activeTab ->
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (activeTab == 0) {
-                        Text(
-                            "No Cloudflare account or token needed — zero Worker abuse-flag risk. Generates fresh Curve25519 keys, registers with WARP, and adds AmneziaWG junk packets.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = !state.warpHeavyJunk,
-                                onClick = { onWarpHeavyJunkChange(false) },
-                                label = { Text("Light Junk") }
-                            )
-                            FilterChip(
-                                selected = state.warpHeavyJunk,
-                                onClick = { onWarpHeavyJunkChange(true) },
-                                label = { Text("Heavy Junk") }
-                            )
-                            OutlinedButton(onClick = {
-                                val list = CloudflareVpnEngine.warpEndpoints
-                                val nextIdx = (list.indexOf(state.warpEndpoint) + 1) % list.size
-                                onWarpEndpointChange(list[nextIdx])
-                            }) {
-                                Text("Next IP")
-                            }
-                        }
-                        Text(
-                            "Endpoint: ${state.warpEndpoint}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = onGenerateWarp,
-                            enabled = !state.warpIsGenerating,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (state.warpIsGenerating) "Generating & Registering…" else "Generate Fresh WARP Config")
-                        }
-                        if (state.warpStatus.isNotBlank()) {
-                            Text(state.warpStatus, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (state.warpConfigText.isNotBlank()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = {
-                                        CloudflareVpnEngine.copyToClipboard(context, "AmneziaWG WARP", state.warpConfigText)
-                                        onNotify("Copied AmneziaWG WARP config. Paste into AmneziaVPN.")
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Copy Config")
-                                }
-                                FilledTonalButton(
-                                    onClick = {
-                                        CloudflareVpnEngine.shareText(context, "AmneziaWG WARP Config", state.warpConfigText)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Share to VPN App")
-                                }
-                            }
-                        }
-                    } else {
-                        Text(
-                            "1. Tap Open Token Page → Create Token → 'Edit Cloudflare Workers' template.\n2. Paste token below and tap Verify.\n3. Turn VPN off and scan Clean IPs on your mobile data or Wi-Fi.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = state.cfTokenInput,
-                            onValueChange = onCfTokenChange,
-                            label = { Text("Cloudflare API Token (optional)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { uriHandler.openUri("https://dash.cloudflare.com/profile/api-tokens") }) {
-                                Text("Open Token Page")
-                            }
-                            Button(
-                                onClick = onVerifyCfToken,
-                                enabled = !state.cfIsVerifying
-                            ) {
-                                Text(if (state.cfIsVerifying) "Checking…" else "Verify")
-                            }
-                            if (state.cfHasSavedToken) {
-                                TextButton(onClick = onForgetCfToken) {
-                                    Text("Forget", color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-
-                        state.cfAccount?.let { acc ->
-                            Text(
-                                "Connected: ${acc.accountName}" + (acc.subdomain?.let { " ($it.workers.dev)" } ?: ""),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                            acc.workers.take(5).forEach { w ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(w, style = MaterialTheme.typography.bodySmall)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (!acc.subdomain.isNullOrBlank()) {
-                                            TextButton(onClick = { onCfWorkerHostChange("$w.${acc.subdomain}.workers.dev") }) {
-                                                Text("Use")
-                                            }
-                                        }
-                                        TextButton(onClick = { onDeleteCfWorker(w) }) {
-                                            Text("Delete", color = MaterialTheme.colorScheme.error)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = state.cfWorkerHost,
-                            onValueChange = onCfWorkerHostChange,
-                            label = { Text("Worker / Pages Hostname") },
-                            placeholder = { Text("my-notes-42.example.workers.dev") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "UUID: ${state.cfWorkerUuid.take(18)}…",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedButton(onClick = onRegenerateCfUuid) {
-                                Text("New UUID")
-                            }
-                        }
-
-                        Button(
-                            onClick = onScanCleanIps,
-                            enabled = !state.cfIsScanningIps,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (state.cfIsScanningIps) "Scanning Clean IPs…" else "Scan Clean Cloudflare IPs (VPN Off)")
-                        }
-
-                        if (state.cfScanStatus.isNotBlank()) {
-                            Text(state.cfScanStatus, style = MaterialTheme.typography.bodySmall)
-                        }
-
-                        if (state.cfCleanIps.isNotEmpty()) {
-                            val hasHost = state.cfWorkerHost.isNotBlank()
-                            state.cfCleanIps.take(8).forEach { item ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(item.ip, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            "${item.latencyMs} ms • ${item.qualityLabel}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        FilledTonalButton(onClick = {
-                                            if (hasHost) {
-                                                val link = CloudflareVpnEngine.buildVlessLink(
-                                                    state.cfWorkerHost, state.cfWorkerUuid, item.ip, 443, "HK-${item.ip}-${item.latencyMs}ms"
-                                                )
-                                                CloudflareVpnEngine.copyToClipboard(context, "VLESS", link)
-                                                onNotify("Copied VLESS link for ${item.ip}.")
-                                            } else {
-                                                CloudflareVpnEngine.copyToClipboard(context, "Clean IP", item.ip)
-                                                onNotify("Copied clean IP ${item.ip}.")
-                                            }
-                                        }) {
-                                            Text(if (hasHost) "Copy VLESS" else "Copy IP")
-                                        }
-                                        if (hasHost) {
-                                            OutlinedButton(onClick = {
-                                                val link = CloudflareVpnEngine.buildVlessLink(
-                                                    state.cfWorkerHost, state.cfWorkerUuid, item.ip, 443, "HK-${item.ip}-${item.latencyMs}ms"
-                                                )
-                                                CloudflareVpnEngine.shareText(context, "VLESS Config (${item.ip})", link)
-                                            }) {
-                                                Text("Share")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    }
+    if (showMoreAppsDialog) {
+        val otherApps = remember {
+            listOf(
+                "Housekeeper — macOS" to "https://github.com/aghamorad/Housekeeper",
+                "Bookbind — macOS & Web" to "https://github.com/aghamorad/bookbind",
+                "RouteSweep — macOS" to "https://github.com/aghamorad/routesweep",
+                "MediaDock9 — macOS" to "https://github.com/aghamorad/MediaDock9",
+                "Virastar — Web, macOS & iOS" to "https://github.com/aghamorad/virastar",
+                "Jeopardy (Iranian Edition)" to "https://github.com/aghamorad/jeopardy-iranian-edition"
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showMoreAppsDialog = false },
+            title = { Text("More Apps by Morad") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((label, url) in otherApps) {
+                        TextButton(
+                            onClick = { runCatching { uriHandler.openUri(url) } },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        ) { Text(label) }
                     }
                 }
+            },
+            confirmButton = { TextButton(onClick = { showMoreAppsDialog = false }) { Text("Close") } }
+        )
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("VPN", "Speed", "Routes", "Updates").forEachIndexed { idx, label ->
+                FilterChip(
+                    selected = netSubTab == idx,
+                    onClick = { netSubTab = idx },
+                    label = { Text(label, maxLines = 1) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
-        item {
-            val gaugeMbps = state.liveDownloadMbps ?: state.latestSpeedTest?.downloadMbps ?: 0.0
-            Card {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Speed, contentDescription = null)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text("Speed Test", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        when (netSubTab) {
+            0 -> Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Security, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Cloudflare Clean VPN", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = cfSubTab == 0, onClick = { cfSubTab = 0 }, label = { Text("WARP (Free)") })
+                        FilterChip(selected = cfSubTab == 1, onClick = { cfSubTab = 1 }, label = { Text("Token & IPs") })
+                    }
+                    AnimatedContent(
+                        targetState = cfSubTab,
+                        transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(110))) },
+                        label = "CfVpnModeTransition"
+                    ) { activeTab ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (activeTab == 0) {
                                 Text(
-                                    state.speedTestPhase,
+                                    "Free AmneziaWG WARP config with fresh Curve25519 keys — no Cloudflare account needed.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(selected = !state.warpHeavyJunk, onClick = { onWarpHeavyJunkChange(false) }, label = { Text("Light") })
+                                    FilterChip(selected = state.warpHeavyJunk, onClick = { onWarpHeavyJunkChange(true) }, label = { Text("Heavy") })
+                                    OutlinedButton(onClick = {
+                                        val list = CloudflareVpnEngine.warpEndpoints
+                                        val nextIdx = (list.indexOf(state.warpEndpoint) + 1) % list.size
+                                        onWarpEndpointChange(list[nextIdx])
+                                    }) { Text("Next IP") }
+                                }
+                                Text("Endpoint: ${state.warpEndpoint}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Button(onClick = onGenerateWarp, enabled = !state.warpIsGenerating, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (state.warpIsGenerating) "Generating…" else "Generate WARP Config")
+                                }
+                                if (state.warpStatus.isNotBlank()) Text(state.warpStatus, style = MaterialTheme.typography.bodySmall)
+                                if (state.warpConfigText.isNotBlank()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                CloudflareVpnEngine.copyToClipboard(context, "AmneziaWG WARP", state.warpConfigText)
+                                                onNotify("Copied AmneziaWG WARP config.")
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Copy") }
+                                        FilledTonalButton(
+                                            onClick = { CloudflareVpnEngine.shareText(context, "AmneziaWG WARP Config", state.warpConfigText) },
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Share") }
+                                    }
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = state.cfTokenInput,
+                                    onValueChange = onCfTokenChange,
+                                    label = { Text("Cloudflare API Token (optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(onClick = { uriHandler.openUri("https://dash.cloudflare.com/profile/api-tokens") }) { Text("Token Page") }
+                                    Button(onClick = onVerifyCfToken, enabled = !state.cfIsVerifying) { Text(if (state.cfIsVerifying) "Checking…" else "Verify") }
+                                    if (state.cfHasSavedToken) TextButton(onClick = onForgetCfToken) { Text("Forget", color = MaterialTheme.colorScheme.error) }
+                                }
+                                OutlinedTextField(
+                                    value = state.cfWorkerHost,
+                                    onValueChange = onCfWorkerHostChange,
+                                    label = { Text("Worker / Pages Hostname") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("UUID: ${state.cfWorkerUuid.take(14)}…", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                                    OutlinedButton(onClick = onRegenerateCfUuid) { Text("New") }
+                                }
+                                Button(onClick = onScanCleanIps, enabled = !state.cfIsScanningIps, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (state.cfIsScanningIps) "Scanning…" else "Scan Clean IPs (VPN Off)")
+                                }
+                                if (state.cfCleanIps.isNotEmpty()) {
+                                    val best = state.cfCleanIps.first()
+                                    val hasHost = state.cfWorkerHost.isNotBlank()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("${best.ip} • ${best.latencyMs} ms", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        FilledTonalButton(onClick = {
+                                            if (hasHost) {
+                                                val link = CloudflareVpnEngine.buildVlessLink(state.cfWorkerHost, state.cfWorkerUuid, best.ip, 443, "HK-${best.ip}-${best.latencyMs}ms")
+                                                CloudflareVpnEngine.copyToClipboard(context, "VLESS", link)
+                                                onNotify("Copied VLESS link for ${best.ip}.")
+                                            } else {
+                                                CloudflareVpnEngine.copyToClipboard(context, "Clean IP", best.ip)
+                                                onNotify("Copied clean IP ${best.ip}.")
+                                            }
+                                        }) { Text(if (hasHost) "Copy VLESS" else "Copy IP") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            1 -> {
+                val gaugeMbps = state.liveDownloadMbps ?: state.latestSpeedTest?.downloadMbps ?: 0.0
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.Speed, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("Speed Test", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(state.speedTestPhase, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Button(onClick = onRunSpeedTest, enabled = !state.isRunningSpeedTest) {
+                                Text(if (state.isRunningSpeedTest) "Testing…" else "Run")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            SpeedArcGauge(mbps = gaugeMbps, modifier = Modifier.size(120.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("↓ Download: ${formatMbps(state.liveDownloadMbps ?: state.latestSpeedTest?.downloadMbps)}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                Text("↑ Upload: ${formatMbps(state.liveUploadMbps ?: state.latestSpeedTest?.uploadMbps)}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                val pingVal = state.livePingMs ?: state.latestSpeedTest?.pingMs
+                                val jitterVal = state.liveJitterMs ?: state.latestSpeedTest?.jitterMs
+                                Text(
+                                    "Ping: ${pingVal?.let { String.format(Locale.US, "%.0f ms", it) } ?: "—"}" +
+                                        (jitterVal?.let { String.format(Locale.US, " • Jitter: %.1f ms", it) } ?: ""),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        Button(
-                            onClick = onRunSpeedTest,
-                            enabled = !state.isRunningSpeedTest
+                        state.latestSpeedTest?.takeIf { !state.isRunningSpeedTest }?.let { latest ->
+                            Text(
+                                latest.verdictTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (latest.error == null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                            )
+                            Text(latest.verdictDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            2 -> {
+                val perPage = 4
+                val totalPages = ceil(state.routeResults.size / perPage.toDouble()).toInt().coerceAtLeast(1)
+                val safePage = routesPage.coerceIn(0, totalPages - 1)
+                val slice = state.routeResults.drop(safePage * perPage).take(perPage)
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Network: ${state.networkSummary.transportLabel} • IP: ${state.networkSummary.localIp}", style = MaterialTheme.typography.bodyMedium)
+                        Text("DNS: ${state.networkSummary.dnsServers}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(
+                            value = state.customLanHost,
+                            onValueChange = onCustomHostChange,
+                            label = { Text("Optional LAN Host") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(onClick = onRunSweep, enabled = !state.isProbingRoutes, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (state.isProbingRoutes) "Checking Routes…" else "Run Route Check")
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    slice.forEach { probe ->
+                        Card {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(probe.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(probe.target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text(
+                                    if (probe.reachable) probe.detail else "Blocked",
+                                    color = if (probe.reachable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+                PagerBar(page = safePage, totalPages = totalPages, onPageChange = { routesPage = it })
+            }
+
+            else -> {
+                val perPage = 3
+                val totalPages = ceil(state.trackedApps.size / perPage.toDouble()).toInt().coerceAtLeast(1)
+                val safePage = updatesPage.coerceIn(0, totalPages - 1)
+                val slice = state.trackedApps.drop(safePage * perPage).take(perPage)
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(if (state.isRunningSpeedTest) "Testing…" else "Run Speed Test")
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        SpeedArcGauge(
-                            mbps = gaugeMbps,
-                            modifier = Modifier.size(128.dp)
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "↓ Download: ${formatMbps(state.liveDownloadMbps ?: state.latestSpeedTest?.downloadMbps)}",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "↑ Upload: ${formatMbps(state.liveUploadMbps ?: state.latestSpeedTest?.uploadMbps)}",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            val pingVal = state.livePingMs ?: state.latestSpeedTest?.pingMs
-                            val jitterVal = state.liveJitterMs ?: state.latestSpeedTest?.jitterMs
-                            Text(
-                                text = "Ping: ${pingVal?.let { String.format(Locale.US, "%.0f ms", it) } ?: "—"}" +
-                                    (jitterVal?.let { String.format(Locale.US, " • Jitter: %.1f ms", it) } ?: ""),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    val latest = state.latestSpeedTest
-                    if (latest != null && !state.isRunningSpeedTest) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = latest.verdictTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (latest.error == null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-                        )
-                        Text(
-                            text = latest.verdictDetail,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Card {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.NetworkCheck, contentDescription = null)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("Connection & Route Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Tests DNS, web access, and nearby Surfshark servers without touching your active VPN.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Network: ${state.networkSummary.transportLabel} • IP: ${state.networkSummary.localIp}")
-                    Text("DNS: ${state.networkSummary.dnsServers}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val installedVpns = state.detectedVpnClients.filter { it.installed }
-                    if (installedVpns.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Detected VPNs: " + installedVpns.joinToString(" · ") {
-                                if (it.versionName.isNotBlank()) "${it.displayName} v${it.versionName}" else it.displayName
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = state.customLanHost,
-                        onValueChange = onCustomHostChange,
-                        label = { Text("Optional LAN Host (e.g. PS5 or Mac MLX)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onRunSweep,
-                        enabled = !state.isProbingRoutes,
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) {
-                        Text(if (state.isProbingRoutes) "Checking Routes…" else "Run Route Check")
-                    }
-                }
-            }
-        }
-
-        items(state.routeResults, key = { it.name + it.target }) { probe ->
-            Card {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(probe.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(probe.target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text(
-                        text = if (probe.reachable) probe.detail else "Blocked / Offline",
-                        color = if (probe.reachable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Outlined.SystemUpdate, contentDescription = null)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text("App & Self-Updater", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Self-Updater", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                "Housekeeper Mini v${BuildConfig.VERSION_NAME} • Made by Morad",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { showAddRepoDialog = true }) {
-                                Text("+ Add")
-                            }
-                            FilledTonalButton(onClick = onCheckAllTrackedApps, enabled = !state.isCheckingTrackedApps) {
-                                Text(if (state.isCheckingTrackedApps) "Checking…" else "Check All")
-                            }
-                        }
-                    }
-
-                    when (val u = state.updateState) {
-                        is UpdateState.Downloading -> {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            LinearProgressIndicator(progress = { u.progress / 100f }, modifier = Modifier.fillMaxWidth())
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("Downloading APK… ${u.progress}%", style = MaterialTheme.typography.bodySmall)
-                        }
-                        is UpdateState.Error -> {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(u.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        }
-                        else -> Unit
-                    }
-                }
-            }
-        }
-
-        items(state.trackedApps, key = { it.repo }) { app ->
-            Card {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(app.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(app.repo, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(app.statusText, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    if (app.apkUrl.isNotEmpty() || !app.isBuiltIn) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (app.apkUrl.isNotEmpty()) {
-                                Button(onClick = { onInstallUpdate(app.apkUrl) }) {
-                                    Text(if (app.hasUpdate) "Update v${app.latestVersion}" else "Install v${app.latestVersion}")
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { showAddRepoDialog = true }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("+ Add") }
+                                FilledTonalButton(onClick = onCheckAllTrackedApps, enabled = !state.isCheckingTrackedApps, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                                    Text(if (state.isCheckingTrackedApps) "…" else "Check")
                                 }
                             }
-                            if (!app.isBuiltIn) {
-                                TextButton(onClick = { onRemoveTrackedApp(app.repo) }) {
-                                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                        }
+                        when (val u = state.updateState) {
+                            is UpdateState.Downloading -> {
+                                LinearProgressIndicator(progress = { u.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                                Text("Downloading APK… ${u.progress}%", style = MaterialTheme.typography.bodySmall)
+                            }
+                            is UpdateState.Error -> Text(u.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            else -> Text("Housekeeper Mini v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    slice.forEach { app ->
+                        Card {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(app.statusText, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (app.apkUrl.isNotEmpty()) {
+                                        Button(
+                                            onClick = { onInstallUpdate(app.apkUrl) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) { Text(if (app.hasUpdate) "Update" else "Install") }
+                                    }
+                                    if (!app.isBuiltIn) {
+                                        TextButton(onClick = { onRemoveTrackedApp(app.repo) }) {
+                                            Text("Del", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-
-        item {
-            val uriHandler = LocalUriHandler.current
-            val otherApps = remember {
-                listOf(
-                    "Housekeeper — macOS" to "https://github.com/aghamorad/Housekeeper",
-                    "Bookbind — macOS & Web" to "https://github.com/aghamorad/bookbind",
-                    "RouteSweep — macOS" to "https://github.com/aghamorad/routesweep",
-                    "MediaDock9 — macOS" to "https://github.com/aghamorad/MediaDock9",
-                    "Virastar — Web, macOS & iOS" to "https://github.com/aghamorad/virastar",
-                    "Jeopardy (Iranian Edition) — Web, macOS, iOS & Android" to "https://github.com/aghamorad/jeopardy-iranian-edition"
-                )
-            }
-            Card {
-                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("More Apps by Morad", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Explore our other open-source apps on GitHub.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    for ((label, url) in otherApps) {
-                        TextButton(
-                            onClick = {
-                                try {
-                                    uriHandler.openUri(url)
-                                } catch (_: Exception) {
-                                    // Safe on devices without a browser intent handler
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                        ) {
-                            Text(label)
-                        }
-                    }
+                PagerBar(page = safePage, totalPages = totalPages, onPageChange = { updatesPage = it })
+                TextButton(onClick = { showMoreAppsDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("More Apps by Morad")
                 }
             }
         }
@@ -1301,23 +1073,19 @@ private fun SpeedArcGauge(
     mbps: Double,
     modifier: Modifier = Modifier
 ) {
-    val targetFraction = if (mbps <= 0.0) {
-        0f
-    } else {
-        val capped = mbps.coerceAtMost(1000.0)
-        (log10(1.0 + capped) / log10(1001.0)).toFloat().coerceIn(0f, 1f)
-    }
+    val maxScale = 200.0
+    val rawFraction = if (mbps <= 0.0) 0f else (log10(mbps + 1.0) / log10(maxScale + 1.0)).toFloat().coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
-        targetValue = targetFraction,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow),
-        label = "SpeedGaugeSweep"
+        targetValue = rawFraction,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessVeryLow),
+        label = "SpeedArcFraction"
     )
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val activeColor = MaterialTheme.colorScheme.primary
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-            val stroke = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round)
+            val stroke = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round)
             drawArc(
                 color = trackColor,
                 startAngle = 140f,
@@ -1325,21 +1093,20 @@ private fun SpeedArcGauge(
                 useCenter = false,
                 style = stroke
             )
-            drawArc(
-                color = activeColor,
-                startAngle = 140f,
-                sweepAngle = 260f * animatedFraction,
-                useCenter = false,
-                style = stroke
-            )
+            if (animatedFraction > 0f) {
+                drawArc(
+                    color = activeColor,
+                    startAngle = 140f,
+                    sweepAngle = 260f * animatedFraction,
+                    useCenter = false,
+                    style = stroke
+                )
+            }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = if (mbps > 0.0) {
-                    if (mbps >= 100.0) String.format(Locale.US, "%.0f", mbps)
-                    else String.format(Locale.US, "%.1f", mbps)
-                } else "—",
-                style = MaterialTheme.typography.titleLarge,
+                text = if (mbps >= 100.0) String.format(Locale.US, "%.0f", mbps) else String.format(Locale.US, "%.1f", mbps),
+                style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
             Text(
