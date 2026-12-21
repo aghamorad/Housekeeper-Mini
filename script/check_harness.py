@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Housekeeper Mini drift & mobile compliance guard (stdlib only)."""
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ERRORS: list[str] = []
+
+
+def check(cond: bool, msg: str) -> None:
+    if cond:
+        print(f"PASS  {msg}")
+    else:
+        print(f"FAIL  {msg}")
+        ERRORS.append(msg)
+
+
+def main() -> int:
+    manifest = ROOT / "app/src/main/AndroidManifest.xml"
+    mf_txt = manifest.read_text(encoding="utf-8")
+    try:
+        ET.fromstring(mf_txt)
+        check(True, "AndroidManifest.xml parses cleanly")
+    except ET.ParseError as exc:
+        check(False, f"AndroidManifest.xml invalid: {exc}")
+
+    screens = (ROOT / "app/src/main/java/com/morad/housekeepermini/ui/Screens.kt").read_text(encoding="utf-8")
+    check("LazyColumn" not in screens, "Screens.kt has zero LazyColumn scrollers")
+    check("verticalScroll" not in screens and "horizontalScroll" not in screens,
+          "Screens.kt has zero verticalScroll/horizontalScroll modifiers")
+    check("PagerBar(" in screens, "Screens.kt uses fixed PagerBar pagination")
+    check("heightIn(min = 48.dp)" in screens, "Screens.kt enforces 48dp minimum touch targets")
+    check("Made by Morad" in (ROOT / "app/src/main/java/com/morad/housekeepermini/ui/HousekeeperApp.kt").read_text(encoding="utf-8")
+          or "Made by Morad" in screens, "App includes 'Made by Morad' attribution")
+
+    gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+    m = re.search(r"targetSdk\s*=\s*(\d+)", gradle)
+    if m and int(m.group(1)) < 36:
+        print(f"WARN  targetSdk={m.group(1)} (bump to 36 when Android SDK 36 is installed for Google Play)")
+
+    print(f"\nHousekeeper Mini harness: {len(ERRORS)} failure(s).")
+    return 1 if ERRORS else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
