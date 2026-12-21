@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -97,7 +98,8 @@ private fun PagerBar(
         OutlinedButton(
             onClick = { onPageChange((page - 1).coerceAtLeast(0)) },
             enabled = page > 0,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            modifier = Modifier.heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
         ) { Text("Prev") }
         Text(
             text = "${page + 1} / $totalPages",
@@ -107,7 +109,8 @@ private fun PagerBar(
         OutlinedButton(
             onClick = { onPageChange((page + 1).coerceAtMost(totalPages - 1)) },
             enabled = page < totalPages - 1,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            modifier = Modifier.heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
         ) { Text("Next") }
     }
 }
@@ -777,7 +780,7 @@ fun NetworkScreen(
                     selected = netSubTab == idx,
                     onClick = { netSubTab = idx },
                     label = { Text(label, maxLines = 1) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 )
             }
         }
