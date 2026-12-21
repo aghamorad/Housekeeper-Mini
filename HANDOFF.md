@@ -9,7 +9,15 @@
   - **"Made by Morad"** in the Home header, NavigationRail, and About/Updates card.
   - **Self-Updater + Obtainium-style GitHub App Updater:** Checks GitHub Releases for `aghamorad/Housekeeper-Mini` and any user-added `owner/repo` APK releases.
 
-## Current State (2026-12-17) — `v0.4.3` (`versionCode = 7`)
+## Current State (2026-12-21) — `v0.5.0` (`versionCode = 8`)
+- **Full Surfshark Route Sweep (`engine/SurfsharkSweepEngine.kt`, `assets/surfshark_clusters.json`, `model/HousekeeperModels.kt`, `ui/HousekeeperViewModel.kt`, `ui/Screens.kt`, `SurfsharkSweepEngineTest.kt`):**
+  - Bundled all `178` compact Surfshark clusters (`25,877` bytes; no keys/metadata bloat) derived from `RouteSweep/Resources/surfshark_clusters.json`, with optional live refresh from `https://api.surfshark.com/v4/server/clusters/all` cached in app `filesDir`.
+  - Added pure-Kotlin JSON parser (works in JVM unit tests without Robolectric/Android `org.json` stubs), region presets (`Nearby`, `Europe`, `Asia`, `All`), port modes (`443 TLS` for Dausos/WireGuard/TLS fallback, `1443 OVPN` with `443` fallback), 3-sample concurrent bounded (8-thread) cancellable TCP probes measuring median latency, jitter, packet loss, and verdict (`Excellent` / `Good` / `Usable` / `Poor` / `Blocked`), ranked live best-first.
+  - Kept **zero-scroll** `Routes` tab (`PagerBar` pagination, `>= 48.dp` touch targets, no `LazyColumn`/`verticalScroll`/`horizontalScroll`), moving `Optional LAN Host`, `Run Quick Connectivity Check`, and `Refresh Server List` into an `Options` dialog. Tapping any server copies its hostname to clipboard.
+  - Verified: `script/check_harness.py` (`0` failures), `check_mobile_compliance.py` (`0 FAIL, 1 WARN` for `targetSdk=35`), and `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME="/Volumes/SANDISK-MO/AI Work/Projects/Genius - Iranian Edition/Android/sdk" ./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, **`17/17` JUnit tests PASS**; debug APK built at `app/build/outputs/apk/debug/app-debug.apk`).
+  - *Not yet tested on live Android/Quest hardware or cellular carriers.* Release APK/tag not cut yet (push-only per standing rule).
+
+## Previous State (2026-12-17) — `v0.4.3` (`versionCode = 7`)
 - **Offline Device Checkup (`ui/DeviceReview.kt`, `ui/Screens.kt`, `DeviceReviewTest.kt`):**
   - Added expandable **Check my device** card inside `OverviewScreen` summarizing storage headroom (`>= 10%` vs `< 10%`), broad file / usage permission status with a direct **Review permissions** shortcut, flagged permission count, and optional external GGUF model suggestion (`Qwen2.5-1.5B-Instruct` or `Qwen2.5-0.5B-Instruct`) with a safe browser link.
   - Added unit tests in `DeviceReviewTest.kt` and bumped `versionName = "0.4.3"` (`versionCode = 7`), triggering `.github/workflows/release-apk.yml` on tag `v0.4.3`.

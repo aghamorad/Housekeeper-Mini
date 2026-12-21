@@ -75,6 +75,9 @@ import com.morad.housekeepermini.engine.AppsAndPrivacyEngine
 import com.morad.housekeepermini.engine.CloudflareVpnEngine
 import com.morad.housekeepermini.engine.StorageScannerEngine
 import com.morad.housekeepermini.model.NavTab
+import com.morad.housekeepermini.model.RouteVerdict
+import com.morad.housekeepermini.model.SurfsharkPortMode
+import com.morad.housekeepermini.model.SurfsharkRegion
 import com.morad.housekeepermini.model.UpdateState
 import com.morad.housekeepermini.model.formatBytes
 import com.morad.housekeepermini.model.formatLastUsed
@@ -674,6 +677,11 @@ fun NetworkScreen(
     onRunSpeedTest: () -> Unit,
     onCustomHostChange: (String) -> Unit,
     onRunSweep: () -> Unit,
+    onSurfsharkRegionChange: (SurfsharkRegion) -> Unit,
+    onSurfsharkPortModeChange: (SurfsharkPortMode) -> Unit,
+    onRunSurfsharkSweep: () -> Unit,
+    onCancelSurfsharkSweep: () -> Unit,
+    onRefreshSurfsharkClusters: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: (String) -> Unit,
     onAddTrackedApp: (String, String) -> Unit,
@@ -699,6 +707,8 @@ fun NetworkScreen(
     var updatesPage by remember { mutableIntStateOf(0) }
     var showAddRepoDialog by remember { mutableStateOf(false) }
     var showMoreAppsDialog by remember { mutableStateOf(false) }
+    var showRouteOptionsDialog by remember { mutableStateOf(false) }
+    var showQuickResults by remember { mutableStateOf(false) }
     var repoInput by remember { mutableStateOf("") }
     var packageInput by remember { mutableStateOf("") }
 
@@ -736,6 +746,52 @@ fun NetworkScreen(
                 }) { Text("Add") }
             },
             dismissButton = { TextButton(onClick = { showAddRepoDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showRouteOptionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showRouteOptionsDialog = false },
+            title = { Text("Route Check Options") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "${state.networkSummary.transportLabel} • IP: ${state.networkSummary.localIp}\nDNS: ${state.networkSummary.dnsServers}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = state.customLanHost,
+                        onValueChange = onCustomHostChange,
+                        label = { Text("Optional LAN Host") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            showQuickResults = true
+                            onRunSweep()
+                            showRouteOptionsDialog = false
+                        },
+                        enabled = !state.isProbingRoutes,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) { Text(if (state.isProbingRoutes) "Checking…" else "Run Quick Connectivity Check") }
+                    OutlinedButton(
+                        onClick = {
+                            onRefreshSurfsharkClusters()
+                            showRouteOptionsDialog = false
+                        },
+                        enabled = !state.isRefreshingClusters,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            if (state.isRefreshingClusters) "Refreshing…"
+                            else "Refresh Server List (${state.surfsharkClusterCount})"
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showRouteOptionsDialog = false }) { Text("Close") } }
         )
     }
 
@@ -946,43 +1002,194 @@ fun NetworkScreen(
             }
 
             2 -> {
+                val activeListSize = if (showQuickResults && state.routeResults.isNotEmpty()) {
+                    state.routeResults.size
+                } else {
+                    state.surfsharkResults.size
+                }
                 val perPage = 4
-                val totalPages = ceil(state.routeResults.size / perPage.toDouble()).toInt().coerceAtLeast(1)
+                val totalPages = ceil(activeListSize / perPage.toDouble()).toInt().coerceAtLeast(1)
                 val safePage = routesPage.coerceIn(0, totalPages - 1)
-                val slice = state.routeResults.drop(safePage * perPage).take(perPage)
+                val reachableCount = state.surfsharkResults.count { it.medianMs >= 0L }
+
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Network: ${state.networkSummary.transportLabel} • IP: ${state.networkSummary.localIp}", style = MaterialTheme.typography.bodyMedium)
-                        Text("DNS: ${state.networkSummary.dnsServers}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedTextField(
-                            value = state.customLanHost,
-                            onValueChange = onCustomHostChange,
-                            label = { Text("Optional LAN Host") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(onClick = onRunSweep, enabled = !state.isProbingRoutes, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (state.isProbingRoutes) "Checking Routes…" else "Run Route Check")
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Surfshark Sweep (${state.networkSummary.transportLabel})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { showRouteOptionsDialog = true },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Options") }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            SurfsharkRegion.entries.forEach { region ->
+                                FilterChip(
+                                    selected = state.surfsharkRegion == region,
+                                    onClick = {
+                                        showQuickResults = false
+                                        routesPage = 0
+                                        onSurfsharkRegionChange(region)
+                                    },
+                                    label = { Text(region.label, maxLines = 1) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SurfsharkPortMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = state.surfsharkPortMode == mode,
+                                    onClick = { onSurfsharkPortModeChange(mode) },
+                                    label = { Text(mode.label, maxLines = 1) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                        if (state.isSweepingSurfshark) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Testing ${state.surfsharkDone}/${state.surfsharkTotal} • $reachableCount open",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = onCancelSurfsharkSweep,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Stop") }
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    showQuickResults = false
+                                    routesPage = 0
+                                    onRunSurfsharkSweep()
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Text("Sweep ${state.surfsharkRegion.label} (Keeps Active VPN)")
+                            }
                         }
                     }
                 }
+
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    slice.forEach { probe ->
-                        Card {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(probe.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(probe.target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (showQuickResults && state.routeResults.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Quick connectivity results", style = MaterialTheme.typography.labelMedium)
+                            TextButton(
+                                onClick = { showQuickResults = false; routesPage = 0 },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Back to Surfshark") }
+                        }
+                        state.routeResults.drop(safePage * perPage).take(perPage).forEach { probe ->
+                            Card {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(probe.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(probe.target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text(
+                                        if (probe.reachable) probe.detail else "Blocked",
+                                        color = if (probe.reachable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 }
+                            }
+                        }
+                    } else if (state.surfsharkResults.isEmpty() && !state.isSweepingSurfshark) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    if (probe.reachable) probe.detail else "Blocked",
-                                    color = if (probe.reachable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
-                                    fontWeight = FontWeight.Medium
+                                    "Pick a region and tap Sweep",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
                                 )
+                                Text(
+                                    "Probes Surfshark server ports directly (3 samples each for latency, jitter & loss) without disconnecting your current VPN. Tap any result to copy its name.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        state.surfsharkResults.drop(safePage * perPage).take(perPage).forEach { item ->
+                            val isOk = item.verdict != RouteVerdict.FAILED
+                            val verdictColor = when (item.verdict) {
+                                RouteVerdict.EXCELLENT, RouteVerdict.GOOD -> MaterialTheme.colorScheme.secondary
+                                RouteVerdict.USABLE -> MaterialTheme.colorScheme.tertiary
+                                RouteVerdict.POOR, RouteVerdict.FAILED -> MaterialTheme.colorScheme.error
+                            }
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        CloudflareVpnEngine.copyToClipboard(context, "Surfshark server", item.cluster.host)
+                                        onNotify("Copied ${item.cluster.displayName} (${item.cluster.host}). Pick it in Surfshark.")
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            item.cluster.displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            if (isOk) {
+                                                "${item.medianMs} ms • jitter ${String.format(Locale.US, "%.0f", item.jitterMs)} • loss ${item.lossPercent}% • :${item.portUsed}"
+                                            } else {
+                                                "${item.cluster.host} • :${item.portUsed}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        item.verdict.label,
+                                        color = verdictColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
                             }
                         }
                     }

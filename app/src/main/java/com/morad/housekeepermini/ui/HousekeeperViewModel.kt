@@ -11,6 +11,7 @@ import com.morad.housekeepermini.engine.DeviceVitalsEngine
 import com.morad.housekeepermini.engine.NetworkAndUpdateEngine
 import com.morad.housekeepermini.engine.NetworkSummary
 import com.morad.housekeepermini.engine.StorageScannerEngine
+import com.morad.housekeepermini.engine.SurfsharkSweepEngine
 import com.morad.housekeepermini.model.AppEntry
 import com.morad.housekeepermini.model.DetectedVpnClient
 import com.morad.housekeepermini.model.DeviceVitals
@@ -20,8 +21,13 @@ import com.morad.housekeepermini.model.RouteProbeResult
 import com.morad.housekeepermini.model.SpeedTestResult
 import com.morad.housekeepermini.model.StorageCategory
 import com.morad.housekeepermini.model.StorageItem
+import com.morad.housekeepermini.model.SurfsharkCluster
+import com.morad.housekeepermini.model.SurfsharkPortMode
+import com.morad.housekeepermini.model.SurfsharkRegion
+import com.morad.housekeepermini.model.SurfsharkSweepResult
 import com.morad.housekeepermini.model.TrackedRepoApp
 import com.morad.housekeepermini.model.UpdateState
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +51,14 @@ data class HousekeeperUiState(
     val customLanHost: String = "",
     val isProbingRoutes: Boolean = false,
     val routeResults: List<RouteProbeResult> = emptyList(),
+    val surfsharkRegion: SurfsharkRegion = SurfsharkRegion.NEARBY,
+    val surfsharkPortMode: SurfsharkPortMode = SurfsharkPortMode.TLS_443,
+    val surfsharkClusterCount: Int = 0,
+    val surfsharkDone: Int = 0,
+    val surfsharkTotal: Int = 0,
+    val surfsharkResults: List<SurfsharkSweepResult> = emptyList(),
+    val isSweepingSurfshark: Boolean = false,
+    val isRefreshingClusters: Boolean = false,
     val isRunningSpeedTest: Boolean = false,
     val speedTestPhase: String = "Ready to test",
     val liveDownloadMbps: Double? = null,
@@ -76,6 +90,8 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _ui = MutableStateFlow(HousekeeperUiState())
     val ui: StateFlow<HousekeeperUiState> = _ui.asStateFlow()
+    private var cachedClusters: List<SurfsharkCluster> = emptyList()
+    private var sweepCancelFlag = AtomicBoolean(false)
 
     init {
         val ctx = getApplication<Application>()
@@ -111,13 +127,16 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
             val usageAccess = AppsAndPrivacyEngine.hasUsageAccess(ctx)
             val net = NetworkAndUpdateEngine.readNetworkSummary(ctx)
             val vpns = NetworkAndUpdateEngine.detectInstalledVpnClients(ctx)
+            val clusters = SurfsharkSweepEngine.loadClusters(ctx)
+            cachedClusters = clusters
             _ui.update {
                 it.copy(
                     vitals = vitals,
                     hasFullStorageAccess = fullStorage,
                     hasUsageAccess = usageAccess,
                     networkSummary = net,
-                    detectedVpnClients = vpns
+                    detectedVpnClients = vpns,
+                    surfsharkClusterCount = clusters.size
                 )
             }
         }
@@ -134,13 +153,16 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
             val usageAccess = AppsAndPrivacyEngine.hasUsageAccess(ctx)
             val net = NetworkAndUpdateEngine.readNetworkSummary(ctx)
             val vpns = NetworkAndUpdateEngine.detectInstalledVpnClients(ctx)
+            val clusters = SurfsharkSweepEngine.loadClusters(ctx)
+            cachedClusters = clusters
             _ui.update {
                 it.copy(
                     vitals = vitals,
                     hasFullStorageAccess = fullStorage,
                     hasUsageAccess = usageAccess,
                     networkSummary = net,
-                    detectedVpnClients = vpns
+                    detectedVpnClients = vpns,
+                    surfsharkClusterCount = clusters.size
                 )
             }
         }
@@ -296,8 +318,112 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
                 it.copy(
                     isProbingRoutes = false,
                     networkSummary = summary,
-                    routeResults = results
+                    routeResults = results,
+                    statusBanner = "Quick route check finished (${results.count { r -> r.reachable }}/${results.size} reachable)."
                 )
+            }
+        }
+    }
+
+    fun setSurfsharkRegion(region: SurfsharkRegion) {
+        _ui.update { it.copy(surfsharkRegion = region) }
+    }
+
+    fun setSurfsharkPortMode(mode: SurfsharkPortMode) {
+        _ui.update { it.copy(surfsharkPortMode = mode) }
+    }
+
+    fun cancelSurfsharkSweep() {
+        sweepCancelFlag.set(true)
+        _ui.update { it.copy(isSweepingSurfshark = false, statusBanner = "Surfshark sweep cancelled.") }
+    }
+
+    fun runSurfsharkSweep() {
+        if (_ui.value.isSweepingSurfshark) return
+        val ctx = getApplication<Application>()
+        val region = _ui.value.surfsharkRegion
+        val portMode = _ui.value.surfsharkPortMode
+        sweepCancelFlag = AtomicBoolean(false)
+        val localCancel = sweepCancelFlag
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val allClusters = if (cachedClusters.isNotEmpty()) {
+                cachedClusters
+            } else {
+                SurfsharkSweepEngine.loadClusters(ctx).also { cachedClusters = it }
+            }
+            val targets = SurfsharkSweepEngine.filterClusters(allClusters, region)
+            val summary = NetworkAndUpdateEngine.readNetworkSummary(ctx)
+            _ui.update {
+                it.copy(
+                    isSweepingSurfshark = true,
+                    networkSummary = summary,
+                    surfsharkClusterCount = allClusters.size,
+                    surfsharkDone = 0,
+                    surfsharkTotal = targets.size,
+                    surfsharkResults = emptyList()
+                )
+            }
+            val finalResults = SurfsharkSweepEngine.sweepClusters(
+                clusters = targets,
+                portMode = portMode,
+                samples = 3,
+                timeoutMs = 1800,
+                concurrency = 8,
+                cancelled = localCancel
+            ) { done, total, latest ->
+                if (!localCancel.get()) {
+                    _ui.update {
+                        it.copy(
+                            surfsharkDone = done,
+                            surfsharkTotal = total,
+                            surfsharkResults = latest
+                        )
+                    }
+                }
+            }
+            if (!localCancel.get()) {
+                val reachable = finalResults.count { it.medianMs >= 0L }
+                val best = finalResults.firstOrNull { it.medianMs >= 0L }
+                _ui.update {
+                    it.copy(
+                        isSweepingSurfshark = false,
+                        surfsharkDone = finalResults.size,
+                        surfsharkTotal = targets.size,
+                        surfsharkResults = finalResults,
+                        statusBanner = if (best != null) {
+                            "Best: ${best.cluster.displayName} (${best.medianMs} ms on ${best.portUsed}) · $reachable/${finalResults.size} reachable."
+                        } else {
+                            "No Surfshark servers responded on ${portMode.label}."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshSurfsharkClusters() {
+        if (_ui.value.isRefreshingClusters) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            _ui.update { it.copy(isRefreshingClusters = true) }
+            val outcome = SurfsharkSweepEngine.refreshClusters(ctx)
+            outcome.onSuccess { count ->
+                cachedClusters = SurfsharkSweepEngine.loadClusters(ctx)
+                _ui.update {
+                    it.copy(
+                        isRefreshingClusters = false,
+                        surfsharkClusterCount = count,
+                        statusBanner = "Updated Surfshark server list ($count locations)."
+                    )
+                }
+            }.onFailure { err ->
+                _ui.update {
+                    it.copy(
+                        isRefreshingClusters = false,
+                        statusBanner = "Could not refresh server list: ${err.localizedMessage ?: "offline"}."
+                    )
+                }
             }
         }
     }

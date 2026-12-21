@@ -86,6 +86,52 @@ data class RouteProbeResult(
     val detail: String
 )
 
+enum class SurfsharkRegion(val label: String) {
+    NEARBY("Nearby"),
+    EUROPE("Europe"),
+    ASIA("Asia"),
+    ALL("All")
+}
+
+enum class SurfsharkPortMode(val label: String, val shortHint: String) {
+    TLS_443("443 TLS", "Dausos / WireGuard / TLS"),
+    OPENVPN_1443("1443 OVPN", "OpenVPN TCP 1443 (443 fallback)")
+}
+
+enum class RouteVerdict(val label: String, val rank: Int) {
+    EXCELLENT("Excellent", 0),
+    GOOD("Good", 1),
+    USABLE("Usable", 2),
+    POOR("Poor", 3),
+    FAILED("Blocked", 4)
+}
+
+data class SurfsharkCluster(
+    val host: String,
+    val country: String,
+    val countryCode: String,
+    val location: String,
+    val regionCode: String,
+    val load: Int,
+    val type: String
+) {
+    val displayName: String
+        get() = if (location.isNotBlank() && !location.equals(country, ignoreCase = true)) {
+            "$country · $location"
+        } else {
+            country
+        }
+}
+
+data class SurfsharkSweepResult(
+    val cluster: SurfsharkCluster,
+    val portUsed: Int,
+    val medianMs: Long,
+    val jitterMs: Double,
+    val lossPercent: Int,
+    val verdict: RouteVerdict
+)
+
 data class SpeedTestResult(
     val downloadMbps: Double,
     val uploadMbps: Double,

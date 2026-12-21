@@ -37,6 +37,17 @@ def main() -> int:
     check("Made by Morad" in (ROOT / "app/src/main/java/com/morad/housekeepermini/ui/HousekeeperApp.kt").read_text(encoding="utf-8")
           or "Made by Morad" in screens, "App includes 'Made by Morad' attribution")
 
+    clusters_path = ROOT / "app/src/main/assets/surfshark_clusters.json"
+    if clusters_path.is_file():
+        import json
+        clusters = json.loads(clusters_path.read_text(encoding="utf-8"))
+        check(isinstance(clusters, list) and len(clusters) >= 100,
+              f"surfshark_clusters.json bundles {len(clusters)} clusters")
+    else:
+        check(False, "surfshark_clusters.json asset is missing")
+    check("SurfsharkSweepEngine" in (ROOT / "app/src/main/java/com/morad/housekeepermini/ui/HousekeeperViewModel.kt").read_text(encoding="utf-8"),
+          "HousekeeperViewModel integrates SurfsharkSweepEngine")
+
     gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
     m = re.search(r"targetSdk\s*=\s*(\d+)", gradle)
     if m and int(m.group(1)) < 36:
