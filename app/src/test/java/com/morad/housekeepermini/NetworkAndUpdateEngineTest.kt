@@ -56,4 +56,23 @@ class NetworkAndUpdateEngineTest {
         assertEquals("Test Node", result.name)
         assertEquals(-1L, result.latencyMs)
     }
+
+    @Test
+    fun isAllowedUpdateUrl_allowsOnlyOfficialGitHubHttps() {
+        assertTrue(NetworkAndUpdateEngine.isAllowedUpdateUrl("https://github.com/aghamorad/Housekeeper-Mini/releases/download/v0.5.0/app.apk"))
+        assertTrue(NetworkAndUpdateEngine.isAllowedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset/123"))
+        assertTrue(NetworkAndUpdateEngine.isAllowedUpdateUrl("https://release-assets.githubusercontent.com/123"))
+        assertFalse(NetworkAndUpdateEngine.isAllowedUpdateUrl("http://github.com/aghamorad/Housekeeper-Mini/app.apk"))
+        assertFalse(NetworkAndUpdateEngine.isAllowedUpdateUrl("https://evil.example.com/app.apk"))
+        assertFalse(NetworkAndUpdateEngine.isAllowedUpdateUrl("not-a-url"))
+    }
+
+    @Test
+    fun parseExpectedSha256_parsesValidAndRejectsMissingOrBad() {
+        val goodHash = "a".repeat(64)
+        val sums = "$goodHash  *HousekeeperMini-v0.5.0.apk\nnotahash  other.apk\n"
+        assertEquals(goodHash, NetworkAndUpdateEngine.parseExpectedSha256(sums, "HousekeeperMini-v0.5.0.apk"))
+        assertNull(NetworkAndUpdateEngine.parseExpectedSha256(sums, "missing.apk"))
+        assertNull(NetworkAndUpdateEngine.parseExpectedSha256(sums, "other.apk"))
+    }
 }
