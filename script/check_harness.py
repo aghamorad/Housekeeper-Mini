@@ -48,6 +48,12 @@ def main() -> int:
     check("SurfsharkSweepEngine" in (ROOT / "app/src/main/java/com/morad/housekeepermini/ui/HousekeeperViewModel.kt").read_text(encoding="utf-8"),
           "HousekeeperViewModel integrates SurfsharkSweepEngine")
 
+    net_src = (ROOT / "app/src/main/java/com/morad/housekeepermini/engine/NetworkAndUpdateEngine.kt").read_text(encoding="utf-8")
+    check("isAllowedUpdateUrl" in net_src and "parseExpectedSha256" in net_src and "MessageDigest.getInstance(\"SHA-256\")" in net_src,
+          "Self-updater enforces fail-closed SHA256SUMS.txt & GitHub HTTPS check")
+    wf_src = (ROOT / ".github/workflows/release-apk.yml").read_text(encoding="utf-8")
+    check("SHA256SUMS.txt" in wf_src, "release-apk.yml publishes SHA256SUMS.txt")
+
     gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
     m = re.search(r"targetSdk\s*=\s*(\d+)", gradle)
     if m and int(m.group(1)) < 36:
