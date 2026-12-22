@@ -436,12 +436,12 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun installUpdate(apkUrl: String) {
+    fun installUpdate(apkUrl: String, checksumsUrl: String = "") {
         val ctx = getApplication<Application>()
         _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
         viewModelScope.launch(Dispatchers.IO) {
             _ui.update { it.copy(updateState = UpdateState.Downloading(0)) }
-            val err = NetworkAndUpdateEngine.downloadAndInstallApk(ctx, apkUrl) { pct ->
+            val err = NetworkAndUpdateEngine.downloadAndInstallApk(ctx, apkUrl, checksumsUrl) { pct ->
                 _ui.update { it.copy(updateState = UpdateState.Downloading(pct)) }
             }
             if (err != null) {

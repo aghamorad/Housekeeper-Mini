@@ -24,6 +24,7 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.security.MessageDigest
 import kotlin.math.abs
 
 data class NetworkSummary(
@@ -366,19 +367,24 @@ object NetworkAndUpdateEngine {
             val notes = json.optString("body").ifBlank { "New update available on GitHub." }
             val assets = json.optJSONArray("assets")
             var apkUrl = ""
+            var checksumsUrl = ""
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.getJSONObject(i)
+                    val name = asset.optString("name")
                     val url = asset.optString("browser_download_url")
-                    if (url.endsWith(".apk", ignoreCase = true)) {
+                    if (name.equals("SHA256SUMS.txt", ignoreCase = true) ||
+                        name.equals("CHECKSUMS.txt", ignoreCase = true)
+                    ) {
+                        checksumsUrl = url
+                    } else if (url.endsWith(".apk", ignoreCase = true)) {
                         apkUrl = url
-                        break
                     }
                 }
             }
 
             if (tag.isNotEmpty() && isNewerVersion(tag, BuildConfig.VERSION_NAME) && apkUrl.isNotEmpty()) {
-                UpdateState.Available(version = tag, notes = notes, apkUrl = apkUrl)
+                UpdateState.Available(version = tag, notes = notes, apkUrl = apkUrl, checksumsUrl = checksumsUrl)
             } else {
                 UpdateState.UpToDate(BuildConfig.VERSION_NAME)
             }
@@ -387,12 +393,65 @@ object NetworkAndUpdateEngine {
         }
     }
 
+    internal fun isAllowedUpdateUrl(rawUrl: String): Boolean {
+        return try {
+            val u = URL(rawUrl)
+            val host = u.host.lowercase()
+            u.protocol.equals("https", ignoreCase = true) && (
+                host == "github.com" ||
+                    host == "objects.githubusercontent.com" ||
+                    host == "release-assets.githubusercontent.com"
+                )
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun parseExpectedSha256(sumsText: String, assetName: String): String? {
+        val target = assetName.trim()
+        for (raw in sumsText.replace("\r\n", "\n").split('\n')) {
+            val parts = raw.trim().split(Regex("\\s+"))
+            if (parts.size < 2) continue
+            val hash = parts[0].lowercase()
+            val file = parts[1].trimStart('*').substringAfterLast('/')
+            if (hash.length == 64 && hash.all { it in '0'..'9' || it in 'a'..'f' } &&
+                file.equals(target, ignoreCase = true)
+            ) {
+                return hash
+            }
+        }
+        return null
+    }
+
     fun downloadAndInstallApk(
         context: Context,
         apkUrl: String,
+        checksumsUrl: String = "",
         onProgress: (Int) -> Unit
     ): String? {
+        if (!isAllowedUpdateUrl(apkUrl)) {
+            return "Update link is not from an official GitHub HTTPS host; update aborted safely."
+        }
+        if (checksumsUrl.isBlank() || !isAllowedUpdateUrl(checksumsUrl)) {
+            return "This release is missing SHA256SUMS.txt; refusing to install an unverified update."
+        }
         return try {
+            val assetName = URL(apkUrl).path.substringAfterLast('/')
+            val sumConn = (URL(checksumsUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                instanceFollowRedirects = true
+            }
+            val sumCode = sumConn.responseCode
+            if (sumCode !in 200..299) {
+                sumConn.disconnect()
+                return "Could not download SHA256SUMS.txt (HTTP $sumCode); update aborted safely."
+            }
+            val sumsText = sumConn.inputStream.bufferedReader().readText()
+            sumConn.disconnect()
+            val expectedHash = parseExpectedSha256(sumsText, assetName)
+                ?: return "SHA256SUMS.txt does not list $assetName; update aborted safely."
+
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val apkFile = File(updatesDir, "HousekeeperMini-update.apk")
 
@@ -402,12 +461,14 @@ object NetworkAndUpdateEngine {
                 instanceFollowRedirects = true
             }
             val total = conn.contentLengthLong
+            val digest = MessageDigest.getInstance("SHA-256")
             conn.inputStream.use { input ->
                 FileOutputStream(apkFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     var downloaded = 0L
                     var read = input.read(buf)
                     while (read != -1) {
+                        digest.update(buf, 0, read)
                         output.write(buf, 0, read)
                         downloaded += read
                         if (total > 0) {
@@ -418,6 +479,12 @@ object NetworkAndUpdateEngine {
                 }
             }
             conn.disconnect()
+
+            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                apkFile.delete()
+                return "Downloaded APK failed SHA-256 verification and was discarded."
+            }
 
             val uri = FileProvider.getUriForFile(
                 context,
@@ -558,7 +625,9 @@ object NetworkAndUpdateEngine {
 
             val json = JSONObject(body)
             val tag = json.optString("tag_name").removePrefix("v").trim()
-            val apkUrl = pickBestApkAsset(json.optJSONArray("assets"))
+            val assets = json.optJSONArray("assets")
+            val apkUrl = pickBestApkAsset(assets)
+            val checksumsUrl = pickChecksumAsset(assets)
 
             if (apkUrl.isEmpty()) {
                 return app.copy(
@@ -582,6 +651,7 @@ object NetworkAndUpdateEngine {
                 installedVersion = installed,
                 latestVersion = tag,
                 apkUrl = apkUrl,
+                checksumsUrl = checksumsUrl,
                 hasUpdate = updateAvailable,
                 statusText = status
             )
@@ -607,6 +677,20 @@ object NetworkAndUpdateEngine {
         return urls.firstOrNull { arch.isNotEmpty() && it.lowercase().contains(arch) }
             ?: urls.firstOrNull { it.lowercase().contains("universal") }
             ?: urls.first()
+    }
+
+    private fun pickChecksumAsset(assets: JSONArray?): String {
+        if (assets == null) return ""
+        for (i in 0 until assets.length()) {
+            val asset = assets.getJSONObject(i)
+            val name = asset.optString("name")
+            if (name.equals("SHA256SUMS.txt", ignoreCase = true) ||
+                name.equals("CHECKSUMS.txt", ignoreCase = true)
+            ) {
+                return asset.optString("browser_download_url")
+            }
+        }
+        return ""
     }
 
     private fun readInstalledVersion(context: Context, packageName: String): String {

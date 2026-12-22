@@ -683,7 +683,7 @@ fun NetworkScreen(
     onCancelSurfsharkSweep: () -> Unit,
     onRefreshSurfsharkClusters: () -> Unit,
     onCheckUpdates: () -> Unit,
-    onInstallUpdate: (String) -> Unit,
+    onInstallUpdate: (String, String) -> Unit,
     onAddTrackedApp: (String, String) -> Unit,
     onRemoveTrackedApp: (String) -> Unit,
     onCheckAllTrackedApps: () -> Unit,
@@ -1246,7 +1246,7 @@ fun NetworkScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (app.apkUrl.isNotEmpty()) {
                                         Button(
-                                            onClick = { onInstallUpdate(app.apkUrl) },
+                                            onClick = { onInstallUpdate(app.apkUrl, app.checksumsUrl) },
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                         ) { Text(if (app.hasUpdate) "Update" else "Install") }
                                     }

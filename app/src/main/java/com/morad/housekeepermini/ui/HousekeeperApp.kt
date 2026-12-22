@@ -78,7 +78,7 @@ fun HousekeeperApp(vm: HousekeeperViewModel = viewModel()) {
             confirmButton = {
                 Button(onClick = {
                     dismissedUpdateVersion = availableUpdate.version
-                    vm.installUpdate(availableUpdate.apkUrl)
+                    vm.installUpdate(availableUpdate.apkUrl, availableUpdate.checksumsUrl)
                 }) {
                     Text("Update Now")
                 }
