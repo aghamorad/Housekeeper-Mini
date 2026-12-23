@@ -357,7 +357,7 @@ object NetworkAndUpdateEngine {
             }
             if (code !in 200..299) {
                 conn.disconnect()
-                return UpdateState.Error("GitHub returned HTTP $code")
+                return checkSelfUpdateViaRedirect() ?: UpdateState.Error("GitHub returned HTTP $code")
             }
             val body = conn.inputStream.bufferedReader().readText()
             conn.disconnect()
@@ -389,7 +389,27 @@ object NetworkAndUpdateEngine {
                 UpdateState.UpToDate(BuildConfig.VERSION_NAME)
             }
         } catch (e: Exception) {
-            UpdateState.Error(e.localizedMessage ?: "Could not check GitHub")
+            checkSelfUpdateViaRedirect() ?: UpdateState.Error(e.localizedMessage ?: "Could not check GitHub")
+        }
+    }
+
+    private fun checkSelfUpdateViaRedirect(): UpdateState? {
+        val dummy = TrackedRepoApp(
+            repo = "aghamorad/Housekeeper-Mini",
+            displayName = "Housekeeper Mini",
+            packageName = "",
+            isBuiltIn = true
+        )
+        val res = checkTrackedAppViaRedirect(dummy, BuildConfig.VERSION_NAME) ?: return null
+        return if (res.hasUpdate && res.apkUrl.isNotEmpty()) {
+            UpdateState.Available(
+                version = res.latestVersion,
+                notes = "New update available on GitHub.",
+                apkUrl = res.apkUrl,
+                checksumsUrl = res.checksumsUrl
+            )
+        } else {
+            UpdateState.UpToDate(BuildConfig.VERSION_NAME)
         }
     }
 
@@ -618,7 +638,8 @@ object NetworkAndUpdateEngine {
             }
             if (code !in 200..299) {
                 conn.disconnect()
-                return app.copy(installedVersion = installed, statusText = "GitHub HTTP $code")
+                return checkTrackedAppViaRedirect(app, installed)
+                    ?: app.copy(installedVersion = installed, statusText = "GitHub HTTP $code")
             }
             val body = conn.inputStream.bufferedReader().readText()
             conn.disconnect()
@@ -656,10 +677,74 @@ object NetworkAndUpdateEngine {
                 statusText = status
             )
         } catch (e: Exception) {
-            app.copy(
+            checkTrackedAppViaRedirect(app, installed) ?: app.copy(
                 installedVersion = installed,
                 statusText = e.localizedMessage ?: "Check failed"
             )
+        }
+    }
+
+    private fun checkTrackedAppViaRedirect(app: TrackedRepoApp, installed: String): TrackedRepoApp? {
+        return try {
+            val latestPage = "https://github.com/${app.repo}/releases/latest"
+            val conn = (URL(latestPage).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                requestMethod = "HEAD"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("User-Agent", "Housekeeper-Mini")
+            }
+            val finalUrl = conn.url.toString()
+            conn.disconnect()
+            val marker = "/releases/tag/"
+            val idx = finalUrl.indexOf(marker)
+            if (idx < 0) return null
+            val rawTag = finalUrl.substring(idx + marker.length).substringBefore('?').trim('/')
+            val tag = rawTag.removePrefix("v").removePrefix("V").trim()
+            if (tag.isEmpty()) return null
+
+            val sumsUrl = "https://github.com/${app.repo}/releases/download/$rawTag/SHA256SUMS.txt"
+            val sConn = (URL(sumsUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("User-Agent", "Housekeeper-Mini")
+            }
+            if (sConn.responseCode !in 200..299) {
+                sConn.disconnect()
+                return null
+            }
+            val sumsText = sConn.inputStream.bufferedReader().readText()
+            sConn.disconnect()
+
+            val assets = JSONArray()
+            for (raw in sumsText.lines()) {
+                val parts = raw.trim().split(Regex("\\s+"))
+                if (parts.size < 2) continue
+                val name = parts.last().trimStart('*')
+                assets.put(JSONObject().apply {
+                    put("name", name)
+                    put("browser_download_url", "https://github.com/${app.repo}/releases/download/$rawTag/$name")
+                })
+            }
+            val apkUrl = pickBestApkAsset(assets)
+            val checksumsUrl = pickChecksumAsset(assets)
+            if (apkUrl.isEmpty()) return null
+            val updateAvailable = installed.isEmpty() || isNewerVersion(tag, installed)
+            val status = when {
+                installed.isEmpty() -> "Ready to install v$tag"
+                updateAvailable -> "Update available: v$installed → v$tag"
+                else -> "Up to date (v$installed)"
+            }
+            app.copy(
+                installedVersion = installed,
+                latestVersion = tag,
+                apkUrl = apkUrl,
+                checksumsUrl = checksumsUrl,
+                hasUpdate = updateAvailable,
+                statusText = status
+            )
+        } catch (_: Exception) {
+            null
         }
     }
 
