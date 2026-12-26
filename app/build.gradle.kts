@@ -21,8 +21,8 @@ android {
         applicationId = "com.morad.housekeepermini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.0"
+        versionCode = 9
+        versionName = "0.5.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -49,7 +49,7 @@ android {
             signingConfig = if (keystorePropsFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
-                signingConfigs.getByName("debug")
+                null // Release tasks fail closed below; never ship a debug-signed APK.
             }
         }
     }
@@ -100,4 +100,15 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+// Never silently produce a debug-signed or unsigned release artifact.
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it.project == project && it.name in setOf("assembleRelease", "packageRelease", "bundleRelease") }) {
+        check(keystorePropsFile.exists() &&
+            listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !keystoreProps.getProperty(it).isNullOrBlank() } &&
+            file(keystoreProps.getProperty("storeFile")).isFile) {
+            "Release signing configuration is missing or incomplete. Build assembleDebug for QA; do not publish it."
+        }
+    }
 }

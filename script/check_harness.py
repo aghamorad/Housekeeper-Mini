@@ -58,6 +58,16 @@ def main() -> int:
     check("SHA256SUMS.txt" in wf_src, "release-apk.yml publishes SHA256SUMS.txt")
 
     gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+    check('signingConfigs.getByName("debug")' not in gradle and "Release signing configuration is missing" in gradle,
+          "Release signing fails closed rather than using debug signing")
+    paths = ET.parse(ROOT / "app/src/main/res/xml/file_paths.xml").getroot()
+    check(len(paths) == 1 and paths[0].tag == "cache-path" and paths[0].get("path") == "updates/",
+          "FileProvider limited to private update cache")
+    backup = (ROOT / "app/src/main/res/xml/backup_rules.xml").read_text()
+    transfer = (ROOT / "app/src/main/res/xml/data_extraction_rules.xml").read_text()
+    check("housekeeper_cf_vpn.xml" in backup and transfer.count("housekeeper_cf_vpn.xml") == 2,
+          "Cloudflare credential preference excluded from cloud backup and device transfer")
+
     m = re.search(r"targetSdk\s*=\s*(\d+)", gradle)
     if m and int(m.group(1)) < 36:
         print(f"WARN  targetSdk={m.group(1)} (bump to 36 when Android SDK 36 is installed for Google Play)")

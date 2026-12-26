@@ -1010,10 +1010,7 @@ fun NetworkScreen(
             }
 
             2 -> {
-                val activeListSize = if (!state.isSweepingSurfshark && !showQuickResults && state.surfsharkResults.isNotEmpty()) {
-                        Text(state.surfsharkStatus, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (showQuickResults && state.routeResults.isNotEmpty()) {
+                val activeListSize = if (showQuickResults && state.routeResults.isNotEmpty()) {
                     state.routeResults.size
                 } else {
                     state.surfsharkResults.size
