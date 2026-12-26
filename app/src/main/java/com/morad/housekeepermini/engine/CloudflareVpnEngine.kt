@@ -376,6 +376,7 @@ object CloudflareVpnEngine {
             val conn = (URL("https://api.cloudflare.com/client/v4/accounts/$accountId/workers/scripts/$workerName")
                 .openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"
+                instanceFollowRedirects = false
                 connectTimeout = 12000
                 readTimeout = 12000
                 setRequestProperty("Authorization", "Bearer $token")
@@ -392,6 +393,7 @@ object CloudflareVpnEngine {
     private fun cfGet(path: String, token: String): JSONObject {
         val conn = (URL("https://api.cloudflare.com/client/v4$path").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            instanceFollowRedirects = false
             connectTimeout = 12000
             readTimeout = 12000
             setRequestProperty("Authorization", "Bearer $token")

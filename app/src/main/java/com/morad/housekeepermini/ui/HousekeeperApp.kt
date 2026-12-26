@@ -76,9 +76,9 @@ fun HousekeeperApp(vm: HousekeeperViewModel = viewModel()) {
                 )
             },
             confirmButton = {
-                Button(onClick = {
+                Button(enabled = !updateBusy(state), onClick = {
                     dismissedUpdateVersion = availableUpdate.version
-                    vm.installUpdate(availableUpdate.apkUrl, availableUpdate.checksumsUrl)
+                    vm.installSelfUpdate(availableUpdate)
                 }) {
                     Text("Update Now")
                 }
@@ -216,7 +216,7 @@ fun HousekeeperApp(vm: HousekeeperViewModel = viewModel()) {
                                 onCancelSurfsharkSweep = vm::cancelSurfsharkSweep,
                                 onRefreshSurfsharkClusters = vm::refreshSurfsharkClusters,
                                 onCheckUpdates = vm::checkForUpdates,
-                                onInstallUpdate = vm::installUpdate,
+                                onInstallUpdate = vm::installTrackedUpdate,
                                 onAddTrackedApp = vm::addTrackedApp,
                                 onRemoveTrackedApp = vm::removeTrackedApp,
                                 onCheckAllTrackedApps = vm::checkAllTrackedApps,

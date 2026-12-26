@@ -102,8 +102,8 @@ enum class SurfsharkRegion(val label: String) {
 }
 
 enum class SurfsharkPortMode(val label: String, val shortHint: String) {
-    TLS_443("443 TLS", "Dausos / WireGuard / TLS"),
-    OPENVPN_1443("1443 OVPN", "OpenVPN TCP 1443 (443 fallback)")
+    TLS_443("TCP 443", "TCP connection test only"),
+    OPENVPN_1443("TCP 1443", "TCP 1443 with 443 fallback")
 }
 
 enum class RouteVerdict(val label: String, val rank: Int) {
@@ -111,7 +111,7 @@ enum class RouteVerdict(val label: String, val rank: Int) {
     GOOD("Good", 1),
     USABLE("Usable", 2),
     POOR("Poor", 3),
-    FAILED("Blocked", 4)
+    FAILED("No response", 4)
 }
 
 data class SurfsharkCluster(

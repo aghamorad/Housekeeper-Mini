@@ -77,6 +77,8 @@ import com.morad.housekeepermini.engine.StorageScannerEngine
 import com.morad.housekeepermini.model.StorageItem
 import com.morad.housekeepermini.model.NavTab
 import com.morad.housekeepermini.model.RouteVerdict
+import com.morad.housekeepermini.model.TrackedRepoApp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.morad.housekeepermini.model.SurfsharkPortMode
 import com.morad.housekeepermini.model.SurfsharkRegion
 import com.morad.housekeepermini.model.UpdateState
@@ -688,7 +690,7 @@ fun NetworkScreen(
     onCancelSurfsharkSweep: () -> Unit,
     onRefreshSurfsharkClusters: () -> Unit,
     onCheckUpdates: () -> Unit,
-    onInstallUpdate: (String, String) -> Unit,
+    onInstallUpdate: (TrackedRepoApp) -> Unit,
     onAddTrackedApp: (String, String) -> Unit,
     onRemoveTrackedApp: (String) -> Unit,
     onCheckAllTrackedApps: () -> Unit,
@@ -723,7 +725,7 @@ fun NetworkScreen(
             title = { Text("Add GitHub App") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Paste any GitHub repo that publishes APK releases.", style = MaterialTheme.typography.bodySmall)
+                    Text("Paste a GitHub repo that publishes APK releases and checksums. Enter its Android package ID to enable installation; adding the same repo again can update the ID.", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(
                         value = repoInput,
                         onValueChange = { repoInput = it },
@@ -735,7 +737,7 @@ fun NetworkScreen(
                     OutlinedTextField(
                         value = packageInput,
                         onValueChange = { packageInput = it },
-                        label = { Text("Package ID (optional)") },
+                        label = { Text("Package ID (required to install)") },
                         placeholder = { Text("dev.imranr.obtainium") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -904,13 +906,14 @@ fun NetworkScreen(
                                     value = state.cfTokenInput,
                                     onValueChange = onCfTokenChange,
                                     label = { Text("Cloudflare API Token (optional)") },
+                                    visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     OutlinedButton(onClick = { uriHandler.openUri("https://dash.cloudflare.com/profile/api-tokens") }) { Text("Token Page") }
                                     Button(onClick = onVerifyCfToken, enabled = !state.cfIsVerifying) { Text(if (state.cfIsVerifying) "Checking…" else "Verify") }
-                                    if (state.cfHasSavedToken) TextButton(onClick = onForgetCfToken) { Text("Forget", color = MaterialTheme.colorScheme.error) }
+                                    if (state.cfHasSavedToken || state.cfIsVerifying) TextButton(onClick = onForgetCfToken) { Text("Forget", color = MaterialTheme.colorScheme.error) }
                                 }
                                 OutlinedTextField(
                                     value = state.cfWorkerHost,
@@ -924,7 +927,7 @@ fun NetworkScreen(
                                     OutlinedButton(onClick = onRegenerateCfUuid) { Text("New") }
                                 }
                                 Button(onClick = onScanCleanIps, enabled = !state.cfIsScanningIps, modifier = Modifier.fillMaxWidth()) {
-                                    Text(if (state.cfIsScanningIps) "Scanning…" else "Scan Clean IPs (VPN Off)")
+                                    Text(if (state.cfIsScanningIps) "Scanning…" else "Test TCP reachability")
                                 }
                                 if (state.cfCleanIps.isNotEmpty()) {
                                     val best = state.cfCleanIps.first()
@@ -1007,7 +1010,10 @@ fun NetworkScreen(
             }
 
             2 -> {
-                val activeListSize = if (showQuickResults && state.routeResults.isNotEmpty()) {
+                val activeListSize = if (!state.isSweepingSurfshark && !showQuickResults && state.surfsharkResults.isNotEmpty()) {
+                        Text(state.surfsharkStatus, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (showQuickResults && state.routeResults.isNotEmpty()) {
                     state.routeResults.size
                 } else {
                     state.surfsharkResults.size
@@ -1044,6 +1050,7 @@ fun NetworkScreen(
                             SurfsharkRegion.entries.forEach { region ->
                                 FilterChip(
                                     selected = state.surfsharkRegion == region,
+                                    enabled = !state.isSweepingSurfshark,
                                     onClick = {
                                         showQuickResults = false
                                         routesPage = 0
@@ -1062,6 +1069,7 @@ fun NetworkScreen(
                             SurfsharkPortMode.entries.forEach { mode ->
                                 FilterChip(
                                     selected = state.surfsharkPortMode == mode,
+                                    enabled = !state.isSweepingSurfshark,
                                     onClick = { onSurfsharkPortModeChange(mode) },
                                     label = { Text(mode.label, maxLines = 1) },
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
@@ -1092,6 +1100,7 @@ fun NetworkScreen(
                                     routesPage = 0
                                     onRunSurfsharkSweep()
                                 },
+                                enabled = !state.isRefreshingClusters,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             ) {
                                 Text("Sweep ${state.surfsharkRegion.label} (Keeps Active VPN)")
@@ -1101,6 +1110,9 @@ fun NetworkScreen(
                 }
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!state.isSweepingSurfshark && !showQuickResults && state.surfsharkResults.isNotEmpty()) {
+                        Text(state.surfsharkStatus, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (showQuickResults && state.routeResults.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1125,7 +1137,7 @@ fun NetworkScreen(
                                         Text(probe.target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Text(
-                                        if (probe.reachable) probe.detail else "Blocked",
+                                        if (probe.reachable) probe.detail else "No response",
                                         color = if (probe.reachable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -1136,12 +1148,12 @@ fun NetworkScreen(
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    "Pick a region and tap Sweep",
+                                    state.surfsharkStatus,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    "Probes Surfshark server ports directly (3 samples each for latency, jitter & loss) without disconnecting your current VPN. Tap any result to copy its name.",
+                                    "Tests TCP connection reachability (not VPN login, protocol support, or internet access through that server). Your current VPN stays connected. Tap a result to copy its hostname.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1220,8 +1232,8 @@ fun NetworkScreen(
                                 Text("Self-Updater", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { showAddRepoDialog = true }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("+ Add") }
-                                FilledTonalButton(onClick = onCheckAllTrackedApps, enabled = !state.isCheckingTrackedApps, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                                OutlinedButton(onClick = { showAddRepoDialog = true }, enabled = !updateBusy(state), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("+ Add") }
+                                FilledTonalButton(onClick = onCheckAllTrackedApps, enabled = !updateBusy(state), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                                     Text(if (state.isCheckingTrackedApps) "…" else "Check")
                                 }
                             }
@@ -1249,14 +1261,15 @@ fun NetworkScreen(
                                     Text(app.statusText, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (app.apkUrl.isNotEmpty()) {
+                                    if (canInstallTracked(state.trackedApps, app)) {
                                         Button(
-                                            onClick = { onInstallUpdate(app.apkUrl, app.checksumsUrl) },
+                                            onClick = { onInstallUpdate(app) },
+                                            enabled = !updateBusy(state),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                         ) { Text(if (app.hasUpdate) "Update" else "Install") }
                                     }
                                     if (!app.isBuiltIn) {
-                                        TextButton(onClick = { onRemoveTrackedApp(app.repo) }) {
+                                        TextButton(onClick = { onRemoveTrackedApp(app.repo) }, enabled = !updateBusy(state)) {
                                             Text("Del", color = MaterialTheme.colorScheme.error)
                                         }
                                     }

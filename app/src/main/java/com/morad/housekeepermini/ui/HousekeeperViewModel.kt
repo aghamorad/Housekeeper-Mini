@@ -28,6 +28,9 @@ import com.morad.housekeepermini.model.SurfsharkSweepResult
 import com.morad.housekeepermini.model.TrackedRepoApp
 import com.morad.housekeepermini.model.UpdateState
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +62,8 @@ data class HousekeeperUiState(
     val surfsharkTotal: Int = 0,
     val surfsharkResults: List<SurfsharkSweepResult> = emptyList(),
     val isSweepingSurfshark: Boolean = false,
+    val sweepRunId: Long? = null,
+    val surfsharkStatus: String = "Pick a region and tap Sweep.",
     val isRefreshingClusters: Boolean = false,
     val isRunningSpeedTest: Boolean = false,
     val speedTestPhase: String = "Ready to test",
@@ -91,9 +96,11 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _ui = MutableStateFlow(HousekeeperUiState())
     val ui: StateFlow<HousekeeperUiState> = _ui.asStateFlow()
-    private var cachedClusters: List<SurfsharkCluster> = emptyList()
+    @Volatile private var cachedClusters: List<SurfsharkCluster> = emptyList()
     private var sweepCancelFlag = AtomicBoolean(false)
     private val storageBusy = AtomicBoolean(false)
+    private val sweepSequence = AtomicLong(0)
+    private var tokenGeneration = 0L
 
     init {
         val ctx = getApplication<Application>()
@@ -108,6 +115,7 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
                 cfWorkerUuid = savedUuid
             )
         }
+        _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
         refreshAll()
         checkForUpdates()
     }
@@ -122,7 +130,6 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
 
     fun refreshAll() {
         val ctx = getApplication<Application>()
-        _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
         viewModelScope.launch(Dispatchers.IO) {
             val vitals = DeviceVitalsEngine.read(ctx)
             val fullStorage = StorageScannerEngine.hasFullStorageAccess(ctx)
@@ -148,7 +155,6 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
 
     fun refreshVitals() {
         val ctx = getApplication<Application>()
-        _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
         viewModelScope.launch(Dispatchers.IO) {
             val vitals = DeviceVitalsEngine.read(ctx)
             val fullStorage = StorageScannerEngine.hasFullStorageAccess(ctx)
@@ -242,7 +248,6 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
 
     fun scanApps() {
         val ctx = getApplication<Application>()
-        _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
         viewModelScope.launch(Dispatchers.IO) {
             _ui.update { it.copy(isScanningApps = true) }
             val (apps, privacy) = AppsAndPrivacyEngine.scanApps(ctx)
@@ -316,186 +321,212 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun runRouteSweep() {
+        if (_ui.value.isProbingRoutes) return
         val host = _ui.value.customLanHost
         val ctx = getApplication<Application>()
-        _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
+        _ui.update { it.copy(isProbingRoutes = true, routeResults = emptyList()) }
         viewModelScope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(isProbingRoutes = true) }
-            val summary = NetworkAndUpdateEngine.readNetworkSummary(ctx)
-            val results = NetworkAndUpdateEngine.runRouteSweep(host)
-            _ui.update {
-                it.copy(
-                    isProbingRoutes = false,
-                    networkSummary = summary,
-                    routeResults = results,
-                    statusBanner = "Quick route check finished (${results.count { r -> r.reachable }}/${results.size} reachable)."
-                )
+            try {
+                val summary = NetworkAndUpdateEngine.readNetworkSummary(ctx)
+                val results = NetworkAndUpdateEngine.runRouteSweep(host)
+                _ui.update { it.copy(isProbingRoutes = false, networkSummary = summary, routeResults = results,
+                    statusBanner = "Quick route check finished (${results.count { r -> r.reachable }}/${results.size} responded).") }
+            } catch (_: Exception) {
+                _ui.update { it.copy(isProbingRoutes = false, statusBanner = "Quick check failed. Try again.") }
             }
         }
     }
 
     fun setSurfsharkRegion(region: SurfsharkRegion) {
-        _ui.update { it.copy(surfsharkRegion = region) }
+        _ui.update { if (it.isSweepingSurfshark || it.surfsharkRegion == region) it else
+            it.copy(surfsharkRegion = region, surfsharkResults = emptyList(),
+                surfsharkDone = 0, surfsharkTotal = 0, surfsharkStatus = "Pick a region and tap Sweep.") }
     }
 
     fun setSurfsharkPortMode(mode: SurfsharkPortMode) {
-        _ui.update { it.copy(surfsharkPortMode = mode) }
+        _ui.update { if (it.isSweepingSurfshark || it.surfsharkPortMode == mode) it else
+            it.copy(surfsharkPortMode = mode, surfsharkResults = emptyList(),
+                surfsharkDone = 0, surfsharkTotal = 0, surfsharkStatus = "Pick a port and tap Sweep.") }
     }
 
     fun cancelSurfsharkSweep() {
         sweepCancelFlag.set(true)
-        _ui.update { it.copy(isSweepingSurfshark = false, statusBanner = "Surfshark sweep cancelled.") }
+        _ui.update { it.copy(isSweepingSurfshark = false, sweepRunId = null,
+            surfsharkStatus = "Sweep stopped; partial results only.",
+            statusBanner = "Surfshark sweep cancelled.") }
     }
 
     fun runSurfsharkSweep() {
-        if (_ui.value.isSweepingSurfshark) return
+        if (_ui.value.isSweepingSurfshark || _ui.value.isRefreshingClusters) return
         val ctx = getApplication<Application>()
         val region = _ui.value.surfsharkRegion
         val portMode = _ui.value.surfsharkPortMode
-        sweepCancelFlag = AtomicBoolean(false)
-        val localCancel = sweepCancelFlag
-
+        val id = sweepSequence.incrementAndGet()
+        val localCancel = AtomicBoolean(false)
+        sweepCancelFlag = localCancel
+        _ui.update { it.copy(isSweepingSurfshark = true, sweepRunId = id,
+            surfsharkDone = 0, surfsharkTotal = 0, surfsharkResults = emptyList(),
+            surfsharkStatus = "Preparing TCP probes…") }
         viewModelScope.launch(Dispatchers.IO) {
-            val allClusters = if (cachedClusters.isNotEmpty()) {
-                cachedClusters
-            } else {
-                SurfsharkSweepEngine.loadClusters(ctx).also { cachedClusters = it }
+            fun publish(change: (HousekeeperUiState) -> HousekeeperUiState) {
+                _ui.update { current -> applySweepEvent(current, id, change) }
             }
-            val targets = SurfsharkSweepEngine.filterClusters(allClusters, region)
-            val summary = NetworkAndUpdateEngine.readNetworkSummary(ctx)
-            _ui.update {
-                it.copy(
-                    isSweepingSurfshark = true,
-                    networkSummary = summary,
-                    surfsharkClusterCount = allClusters.size,
-                    surfsharkDone = 0,
-                    surfsharkTotal = targets.size,
-                    surfsharkResults = emptyList()
-                )
-            }
-            val finalResults = SurfsharkSweepEngine.sweepClusters(
-                clusters = targets,
-                portMode = portMode,
-                samples = 3,
-                timeoutMs = 1800,
-                concurrency = 8,
-                cancelled = localCancel
-            ) { done, total, latest ->
-                if (!localCancel.get()) {
-                    _ui.update {
-                        it.copy(
-                            surfsharkDone = done,
-                            surfsharkTotal = total,
-                            surfsharkResults = latest
-                        )
+            try {
+                if (localCancel.get()) return@launch
+                val allClusters = cachedClusters.ifEmpty { SurfsharkSweepEngine.loadClusters(ctx) }
+                val targets = SurfsharkSweepEngine.filterClusters(allClusters, region)
+                val summary = NetworkAndUpdateEngine.readNetworkSummary(ctx)
+                publish { it.copy(networkSummary = summary, surfsharkClusterCount = allClusters.size,
+                    surfsharkTotal = targets.size) }
+                if (targets.isEmpty()) {
+                    publish { it.copy(isSweepingSurfshark = false, sweepRunId = null,
+                        surfsharkStatus = "No matching server locations for this region.",
+                        statusBanner = "No matching server locations.") }
+                    return@launch
+                }
+                val finalResults = SurfsharkSweepEngine.sweepClusters(
+                    clusters = targets, portMode = portMode, samples = 3, timeoutMs = 1800,
+                    concurrency = 8, cancelled = localCancel
+                ) { done, total, latest ->
+                    if (!localCancel.get()) publish { state ->
+                        if (done < state.surfsharkDone) state else state.copy(
+                            surfsharkDone = done, surfsharkTotal = total, surfsharkResults = latest)
                     }
                 }
-            }
-            if (!localCancel.get()) {
-                val reachable = finalResults.count { it.medianMs >= 0L }
-                val best = finalResults.firstOrNull { it.medianMs >= 0L }
-                _ui.update {
-                    it.copy(
-                        isSweepingSurfshark = false,
-                        surfsharkDone = finalResults.size,
-                        surfsharkTotal = targets.size,
-                        surfsharkResults = finalResults,
-                        statusBanner = if (best != null) {
-                            "Best: ${best.cluster.displayName} (${best.medianMs} ms on ${best.portUsed}) · $reachable/${finalResults.size} reachable."
-                        } else {
-                            "No Surfshark servers responded on ${portMode.label}."
-                        }
-                    )
+                if (!localCancel.get()) {
+                    val reachable = finalResults.count { it.medianMs >= 0L }
+                    val best = finalResults.firstOrNull { it.medianMs >= 0L }
+                    val status = when {
+                        finalResults.size != targets.size -> "Incomplete sweep: ${finalResults.size}/${targets.size} tested."
+                        best != null -> "Best TCP reachability: ${best.cluster.displayName} (${best.medianMs} ms on ${best.portUsed}) · $reachable/${targets.size} responded."
+                        else -> "No TCP responses from ${targets.size} tested locations."
+                    }
+                    publish { it.copy(isSweepingSurfshark = false, sweepRunId = null,
+                        surfsharkDone = finalResults.size, surfsharkTotal = targets.size,
+                        surfsharkResults = finalResults, surfsharkStatus = status, statusBanner = status) }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                publish { it.copy(isSweepingSurfshark = false, sweepRunId = null,
+                    surfsharkStatus = "Sweep failed; results may be incomplete.",
+                    statusBanner = "Sweep failed. Try again.") }
             }
         }
     }
 
     fun refreshSurfsharkClusters() {
-        if (_ui.value.isRefreshingClusters) return
+        if (_ui.value.isRefreshingClusters || _ui.value.isSweepingSurfshark) return
         val ctx = getApplication<Application>()
+        _ui.update { it.copy(isRefreshingClusters = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(isRefreshingClusters = true) }
-            val outcome = SurfsharkSweepEngine.refreshClusters(ctx)
+            val outcome = runCatching { SurfsharkSweepEngine.refreshClusters(ctx).getOrThrow() }
             outcome.onSuccess { count ->
                 cachedClusters = SurfsharkSweepEngine.loadClusters(ctx)
-                _ui.update {
-                    it.copy(
-                        isRefreshingClusters = false,
-                        surfsharkClusterCount = count,
-                        statusBanner = "Updated Surfshark server list ($count locations)."
-                    )
-                }
-            }.onFailure { err ->
-                _ui.update {
-                    it.copy(
-                        isRefreshingClusters = false,
-                        statusBanner = "Could not refresh server list: ${err.localizedMessage ?: "offline"}."
-                    )
-                }
+                _ui.update { it.copy(isRefreshingClusters = false, surfsharkClusterCount = count,
+                    surfsharkResults = emptyList(), surfsharkDone = 0, surfsharkTotal = 0,
+                    surfsharkStatus = "Server list refreshed. Start a new sweep.",
+                    statusBanner = "Updated Surfshark server list ($count locations).") }
+            }.onFailure {
+                _ui.update { state -> state.copy(isRefreshingClusters = false,
+                    statusBanner = "Could not refresh server list; keeping the previous list.") }
             }
         }
     }
 
     fun checkForUpdates() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(updateState = UpdateState.Checking) }
-            val result = NetworkAndUpdateEngine.checkForUpdate()
+        if (updateBusy(_ui.value)) return
+        _ui.update { it.copy(updateState = UpdateState.Checking) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { NetworkAndUpdateEngine.checkForUpdate() }
+                    .getOrElse { UpdateState.Error("Could not check for updates.") }
+            }
             _ui.update { it.copy(updateState = result) }
         }
     }
 
-    fun installUpdate(apkUrl: String, checksumsUrl: String = "") {
+    fun installSelfUpdate(approved: UpdateState.Available) {
         val ctx = getApplication<Application>()
-        _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
-        viewModelScope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(updateState = UpdateState.Downloading(0)) }
-            val err = NetworkAndUpdateEngine.downloadAndInstallApk(ctx, apkUrl, checksumsUrl) { pct ->
-                _ui.update { it.copy(updateState = UpdateState.Downloading(pct)) }
+        val state = _ui.value
+        if (updateBusy(state) || state.updateState != approved) {
+            showBanner("This update is no longer current. Check again.")
+            return
+        }
+        startApprovedInstall(approved.apkUrl, approved.checksumsUrl,
+            "aghamorad/Housekeeper-Mini", approved.version, ctx.packageName, approved.expectedSha256)
+    }
+
+    fun installTrackedUpdate(approved: TrackedRepoApp) {
+        val state = _ui.value
+        if (updateBusy(state) || !canInstallTracked(state.trackedApps, approved)) {
+            showBanner("Check this app again and set its package ID before installing.")
+            return
+        }
+        startApprovedInstall(approved.apkUrl, approved.checksumsUrl,
+            approved.repo, approved.latestVersion, approved.packageName, approved.expectedSha256)
+    }
+
+    private fun startApprovedInstall(apk: String, sums: String, repo: String, version: String, pkg: String, expectedSha256: String) {
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(updateState = UpdateState.Downloading(0)) }
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                runCatching {
+                    NetworkAndUpdateEngine.downloadAndInstallApk(ctx, apk, sums, repo, version, pkg, expectedSha256) { pct ->
+                        _ui.update { it.copy(updateState = UpdateState.Downloading(pct.coerceIn(0, 100))) }
+                    }
+                }.getOrElse { "Update failed. Nothing was installed." }
             }
-            if (err != null) {
-                _ui.update { it.copy(updateState = UpdateState.Error(err)) }
-            } else {
-                _ui.update { it.copy(updateState = UpdateState.Idle) }
-            }
+            _ui.update { it.copy(
+                updateState = err?.let { message -> UpdateState.Error(message) } ?: UpdateState.Idle,
+                // A download & installer handoff is not an installation confirmation.
+                statusBanner = err ?: "APK verified. Follow Android's installer; installation is not yet confirmed.",
+                trackedApps = it.trackedApps.map { item ->
+                    if (item.repo.equals(repo, ignoreCase = true)) item.copy(
+                        apkUrl = "", checksumsUrl = "", expectedSha256 = "", hasUpdate = false,
+                        statusText = "Check again to verify installed version") else item
+                }
+            ) }
         }
     }
 
     fun addTrackedApp(repoInput: String, packageNameInput: String) {
+        if (updateBusy(_ui.value)) return
         val repo = NetworkAndUpdateEngine.parseGitHubRepo(repoInput)
         if (repo == null) {
-            _ui.update { it.copy(statusBanner = "Enter a valid GitHub repo like owner/repo or https://github.com/owner/repo.") }
+            showBanner("Enter a valid GitHub repo like owner/repo.")
             return
         }
         val ctx = getApplication<Application>()
         val current = _ui.value.trackedApps
-        if (current.any { it.repo.equals(repo, ignoreCase = true) }) {
-            _ui.update { it.copy(statusBanner = "$repo is already in your list.") }
+        val existing = current.firstOrNull { it.repo.equals(repo, ignoreCase = true) }
+        val pkg = packageNameInput.trim()
+        if (pkg.isNotEmpty() && !pkg.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) {
+            showBanner("Enter a valid Android package ID, or leave it blank to track only.")
             return
         }
-        val added = TrackedRepoApp(
-            repo = repo,
-            displayName = repo.substringAfter("/"),
-            packageName = packageNameInput.trim(),
-            statusText = "Checking…"
-        )
-        val updatedList = current + added
+        if (existing != null && (existing.isBuiltIn || existing.packageName == pkg || pkg.isBlank())) {
+            showBanner("$repo is already in your list.")
+            return
+        }
+        val added = TrackedRepoApp(repo = repo, displayName = repo.substringAfter("/"),
+            packageName = pkg, statusText = "Checking…")
+        val updatedList = current.filterNot { it.repo.equals(repo, ignoreCase = true) } + added
         NetworkAndUpdateEngine.saveTrackedApps(ctx, updatedList)
-        _ui.update { it.copy(trackedApps = updatedList, statusBanner = "Added $repo") }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            val checked = NetworkAndUpdateEngine.checkTrackedApp(ctx, added)
-            _ui.update { state ->
-                state.copy(
-                    trackedApps = state.trackedApps.map {
-                        if (it.repo.equals(repo, ignoreCase = true)) checked else it
-                    }
-                )
+        _ui.update { it.copy(trackedApps = updatedList, isCheckingTrackedApps = true, statusBanner = "Added $repo") }
+        viewModelScope.launch {
+            val checked = withContext(Dispatchers.IO) {
+                runCatching { NetworkAndUpdateEngine.checkTrackedApp(ctx, added) }
+                    .getOrElse { added.copy(statusText = "Check failed") }
             }
+            _ui.update { state -> state.copy(isCheckingTrackedApps = false,
+                trackedApps = reconcileTrackedChecks(state.trackedApps, listOf(added), listOf(checked))) }
         }
     }
 
     fun removeTrackedApp(repo: String) {
+        if (updateBusy(_ui.value)) return
         val ctx = getApplication<Application>()
         val next = _ui.value.trackedApps.filterNot { !it.isBuiltIn && it.repo.equals(repo, ignoreCase = true) }
         NetworkAndUpdateEngine.saveTrackedApps(ctx, next)
@@ -503,33 +534,37 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun checkAllTrackedApps() {
+        val state = _ui.value
+        if (updateBusy(state)) return
         val ctx = getApplication<Application>()
-        val snapshot = _ui.value.trackedApps
-        viewModelScope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(isCheckingTrackedApps = true) }
-            val refreshed = snapshot.map { NetworkAndUpdateEngine.checkTrackedApp(ctx, it) }
-            _ui.update {
-                it.copy(
-                    isCheckingTrackedApps = false,
-                    trackedApps = refreshed
-                )
+        val snapshot = state.trackedApps
+        _ui.update { it.copy(isCheckingTrackedApps = true) }
+        viewModelScope.launch {
+            val refreshed = withContext(Dispatchers.IO) {
+                snapshot.map { item -> runCatching { NetworkAndUpdateEngine.checkTrackedApp(ctx, item) }
+                    .getOrElse { item.copy(apkUrl = "", checksumsUrl = "", expectedSha256 = "", hasUpdate = false, statusText = "Check failed") } }
             }
+            _ui.update { it.copy(isCheckingTrackedApps = false,
+                trackedApps = reconcileTrackedChecks(it.trackedApps, snapshot, refreshed)) }
         }
     }
 
     // MARK: - Cloudflare Clean VPN & AmneziaWG WARP
 
     fun setCfToken(value: String) {
-        _ui.update { it.copy(cfTokenInput = value) }
+        tokenGeneration++
+        _ui.update { it.copy(cfTokenInput = value, cfAccount = null, cfIsVerifying = false) }
     }
 
     fun verifyCfToken() {
         val ctx = getApplication<Application>()
         val raw = _ui.value.cfTokenInput
         if (_ui.value.cfIsVerifying) return
-        viewModelScope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(cfIsVerifying = true) }
-            val result = CloudflareVpnEngine.verifyToken(raw)
+        val generation = ++tokenGeneration
+        _ui.update { it.copy(cfIsVerifying = true, cfAccount = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { CloudflareVpnEngine.verifyToken(raw) }
+            if (generation != tokenGeneration) return@launch
             result.fold(
                 onSuccess = { info ->
                     val cleaned = CloudflareVpnEngine.sanitizeToken(raw)
@@ -538,64 +573,29 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
                         "${info.workers.first()}.${info.subdomain}.workers.dev".also {
                             CloudflareVpnEngine.saveWorkerHost(ctx, it)
                         }
-                    } else {
-                        _ui.value.cfWorkerHost
-                    }
-                    _ui.update {
-                        it.copy(
-                            cfIsVerifying = false,
-                            cfTokenInput = cleaned,
-                            cfHasSavedToken = true,
-                            cfAccount = info,
-                            cfWorkerHost = autoHost,
-                            statusBanner = "Connected to ${info.accountName}"
-                        )
-                    }
+                    } else _ui.value.cfWorkerHost
+                    _ui.update { it.copy(cfIsVerifying = false, cfTokenInput = cleaned,
+                        cfHasSavedToken = true, cfAccount = info, cfWorkerHost = autoHost,
+                        statusBanner = "Connected to ${info.accountName}") }
                 },
-                onFailure = { err ->
-                    _ui.update {
-                        it.copy(
-                            cfIsVerifying = false,
-                            statusBanner = err.localizedMessage ?: "Could not verify Cloudflare token."
-                        )
-                    }
+                onFailure = {
+                    _ui.update { state -> state.copy(cfIsVerifying = false,
+                        statusBanner = "Could not verify Cloudflare token.") }
                 }
             )
         }
     }
 
     fun forgetCfToken() {
+        tokenGeneration++
         CloudflareVpnEngine.forgetToken(getApplication())
-        _ui.update {
-            it.copy(
-                cfTokenInput = "",
-                cfHasSavedToken = false,
-                cfAccount = null,
-                statusBanner = "Cloudflare token removed."
-            )
-        }
+        _ui.update { it.copy(cfTokenInput = "", cfHasSavedToken = false, cfIsVerifying = false,
+            cfAccount = null, statusBanner = "Cloudflare token removed.") }
     }
 
+    // Worker deletion is not exposed by the UI. Do not retain a hidden destructive callback.
     fun deleteCfWorker(name: String) {
-        val acc = _ui.value.cfAccount ?: return
-        val token = _ui.value.cfTokenInput
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = CloudflareVpnEngine.deleteWorker(acc.accountId, token, name)
-            res.fold(
-                onSuccess = { msg ->
-                    _ui.update { state ->
-                        val nextWorkers = state.cfAccount?.workers?.filterNot { it == name } ?: emptyList()
-                        state.copy(
-                            cfAccount = state.cfAccount?.copy(workers = nextWorkers),
-                            statusBanner = msg
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _ui.update { it.copy(statusBanner = err.localizedMessage ?: "Delete failed.") }
-                }
-            )
-        }
+        showBanner("Manage Worker deletions in the Cloudflare dashboard.")
     }
 
     fun setCfWorkerHost(host: String) {
