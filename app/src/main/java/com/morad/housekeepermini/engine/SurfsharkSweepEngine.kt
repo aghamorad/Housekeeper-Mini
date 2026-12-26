@@ -14,7 +14,11 @@ import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.TimeUnit
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import com.google.gson.JsonElement
 import kotlin.math.abs
 
 object SurfsharkSweepEngine {
@@ -29,141 +33,115 @@ object SurfsharkSweepEngine {
         "SE", "FI", "RO", "BG", "CY", "GR", "AM", "GE", "AZ"
     )
 
+    private const val CATALOG_LIMIT = 4 * 1024 * 1024
+    private val clusterHost = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+prod\\.surfshark\\.com")
+    // Vendor AP includes Oceania and EA includes Africa. The label promises Asia, not these buckets.
+    private val asianCountries = "AF AM AZ BH BD BT BN KH CN CY GE HK IN ID IR IQ IL JP JO KZ KW KG LA LB MO MY MV MN MM NP KP KR OM PK PS PH QA SA SG LK SY TW TJ TH TL TR TM AE UZ VN YE".split(' ').toSet()
+
     fun loadClusters(context: Context): List<SurfsharkCluster> {
         val cached = File(context.filesDir, CACHE_FILE)
-        if (cached.isFile) {
+        if (cached.isFile && cached.length() in 1..CATALOG_LIMIT.toLong()) {
             val parsed = parseClustersJson(runCatching { cached.readText() }.getOrDefault(""))
             if (parsed.isNotEmpty()) return parsed
         }
-        val bundled = runCatching {
-            context.assets.open(ASSET_FILE).bufferedReader().use { it.readText() }
-        }.getOrDefault("")
+        val bundled = runCatching { context.assets.open(ASSET_FILE).bufferedReader().use { it.readText() } }.getOrDefault("")
         return parseClustersJson(bundled)
     }
 
-    fun refreshClusters(context: Context): Result<Int> {
-        return runCatching {
-            val conn = (URL(CLUSTERS_API).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 10000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "HousekeeperMini/0.5")
-            }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                conn.disconnect()
-                error("Surfshark returned HTTP $code")
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-            val parsed = parseClustersJson(body)
-            if (parsed.isEmpty()) error("No clusters found in response")
-            File(context.filesDir, CACHE_FILE).writeText(body)
-            parsed.size
-        }
+    fun refreshClusters(context: Context): Result<Int> = runCatching {
+        // No off-origin catalog redirects, unbounded payload, or half-written cache.
+        val body = ReleaseUpdates.Http.text(CLUSTERS_API, CATALOG_LIMIT) { it.toString() == CLUSTERS_API }
+        saveCatalog(File(context.filesDir, CACHE_FILE), body)
     }
 
-    /**
-     * Pure-Kotlin parser supporting both the compact bundled asset (`host`)
-     * and the live Surfshark API schema (`connectionName`) without Android `org.json`
-     * dependencies so JVM unit tests execute cleanly.
-     */
+    internal fun saveCatalog(file: File, body: String): Int {
+        val parsed = parseClustersJson(body)
+        check(parsed.isNotEmpty()) { "Unrecognized server catalog; keeping the previous list." }
+        val stage = File.createTempFile(".clusters-", ".tmp", file.parentFile)
+        try {
+            stage.writeText(body)
+            Files.move(stage.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { stage.delete() }
+        return parsed.size
+    }
+
     internal fun parseClustersJson(raw: String): List<SurfsharkCluster> {
-        if (raw.isBlank()) return emptyList()
-        val objectRegex = Regex("""\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}""")
-        val seen = HashSet<String>()
-        val result = ArrayList<SurfsharkCluster>()
-
-        for (match in objectRegex.findAll(raw)) {
-            val obj = match.value
-            val host = (jsonString(obj, "host") ?: jsonString(obj, "connectionName"))?.trim().orEmpty()
-            if (host.isEmpty() || !seen.add(host)) continue
-            val country = jsonString(obj, "country")?.trim().orEmpty()
-            val countryCode = jsonString(obj, "countryCode")?.trim()?.uppercase().orEmpty()
-            val location = jsonString(obj, "location")?.trim().orEmpty()
-            val regionCode = jsonString(obj, "regionCode")?.trim()?.uppercase().orEmpty()
-            val type = jsonString(obj, "type")?.trim().orEmpty().ifEmpty { "generic" }
-            val load = jsonInt(obj, "load") ?: 0
-            result.add(
-                SurfsharkCluster(
-                    host = host,
-                    country = country.ifEmpty { host },
-                    countryCode = countryCode,
-                    location = location,
-                    regionCode = regionCode,
-                    load = load.coerceIn(0, 100),
-                    type = type
-                )
-            )
-        }
-        return result.sortedWith(compareBy({ it.country }, { it.location }, { it.host }))
-    }
-
-    private fun jsonString(obj: String, key: String): String? {
-        val m = Regex(""""${Regex.escape(key)}"\s*:\s*"((?:\\.|[^"\\])*)"""").find(obj) ?: return null
-        return m.groupValues[1]
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
-            .replace("\\/", "/")
-    }
-
-    private fun jsonInt(obj: String, key: String): Int? {
-        val m = Regex(""""${Regex.escape(key)}"\s*:\s*(\d+)""").find(obj) ?: return null
-        return m.groupValues[1].toIntOrNull()
+        if (raw.isBlank() || raw.length > CATALOG_LIMIT) return emptyList()
+        return runCatching {
+            val rows = ReleaseUpdates.json.fromJson(raw, JsonElement::class.java).asJsonArray
+            require(rows.size() in 1..4096)
+            val clusters = linkedMapOf<String, SurfsharkCluster>()
+            for (row in rows) {
+                val o = row.asJsonObject
+                fun string(key: String) = o.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString?.trim().orEmpty()
+                val host = string("host").ifEmpty { string("connectionName") }.lowercase()
+                require(host.length <= 253 && clusterHost.matches(host))
+                val code = string("countryCode").uppercase()
+                require(code.matches(Regex("[A-Z]{2}")))
+                val location = string("location")
+                val item = SurfsharkCluster(host, string("country").ifEmpty { code }, code,
+                    location, string("regionCode").uppercase(),
+                    o.get("load")?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()?.coerceIn(0,100) ?: 0,
+                    string("type").lowercase().ifEmpty { "generic" })
+                val existing = clusters[host]
+                if (existing == null) clusters[host] = item
+                else require(existing.countryCode == item.countryCode && existing.location == item.location)
+            }
+            clusters.values.sortedWith(compareBy({ it.country }, { it.location }, { it.host }))
+        }.getOrDefault(emptyList())
     }
 
     fun filterClusters(
-        clusters: List<SurfsharkCluster>,
-        region: SurfsharkRegion,
-        includeStatic: Boolean = false
+        clusters: List<SurfsharkCluster>, region: SurfsharkRegion, includeStatic: Boolean = false
     ): List<SurfsharkCluster> {
-        val base = if (includeStatic) clusters else clusters.filter { it.type != "static" }.ifEmpty { clusters }
+        val base = if (includeStatic) clusters else clusters.filterNot { it.type.equals("static", true) }
         return when (region) {
-            SurfsharkRegion.NEARBY -> {
-                val hits = base.filter { it.countryCode in nearbyCountryCodes }
-                if (hits.isNotEmpty()) hits else base.take(20)
-            }
+            SurfsharkRegion.NEARBY -> base.filter { it.countryCode in nearbyCountryCodes }
             SurfsharkRegion.EUROPE -> base.filter { it.regionCode == "EU" }
-            SurfsharkRegion.ASIA -> base.filter { it.regionCode == "AP" || it.regionCode == "EA" }
+            SurfsharkRegion.ASIA -> base.filter { it.countryCode in asianCountries }
             SurfsharkRegion.ALL -> base
         }
     }
 
     fun sweepClusters(
-        clusters: List<SurfsharkCluster>,
-        portMode: SurfsharkPortMode,
-        samples: Int = 3,
-        timeoutMs: Int = 1800,
-        concurrency: Int = 8,
-        cancelled: AtomicBoolean = AtomicBoolean(false),
+        clusters: List<SurfsharkCluster>, portMode: SurfsharkPortMode, samples: Int = 3,
+        timeoutMs: Int = 1800, concurrency: Int = 8, cancelled: AtomicBoolean = AtomicBoolean(false),
         onProgress: (done: Int, total: Int, latest: List<SurfsharkSweepResult>) -> Unit = { _, _, _ -> }
-    ): List<SurfsharkSweepResult> {
-        if (clusters.isEmpty()) return emptyList()
-        val pool = Executors.newFixedThreadPool(concurrency.coerceIn(1, 12))
-        val done = AtomicInteger(0)
-        val collected = java.util.concurrent.CopyOnWriteArrayList<SurfsharkSweepResult>()
-        val futures = ArrayList<Future<*>>(clusters.size)
+    ) = collectSweep(clusters, concurrency, cancelled, onProgress) { c ->
+        probeCluster(c, portMode, samples.coerceIn(1,10), timeoutMs.coerceIn(1,10000), cancelled)
+    }
 
+    internal fun collectSweep(
+        clusters: List<SurfsharkCluster>, concurrency: Int, cancelled: AtomicBoolean,
+        onProgress: (Int, Int, List<SurfsharkSweepResult>) -> Unit,
+        probe: (SurfsharkCluster) -> SurfsharkSweepResult
+    ): List<SurfsharkSweepResult> {
+        if (clusters.isEmpty() || cancelled.get()) return emptyList()
+        val pool = Executors.newFixedThreadPool(concurrency.coerceIn(1, 12))
+        val queue = ExecutorCompletionService<SurfsharkSweepResult?>(pool)
+        val futures = mutableListOf<Future<SurfsharkSweepResult?>>()
+        val collected = mutableListOf<SurfsharkSweepResult>()
         try {
-            for (cluster in clusters) {
-                futures.add(pool.submit {
-                    if (cancelled.get()) return@submit
-                    val res = probeCluster(cluster, portMode, samples = samples, timeoutMs = timeoutMs, cancelled = cancelled)
-                    if (!cancelled.get()) {
-                        collected.add(res)
-                        val count = done.incrementAndGet()
-                        onProgress(count, clusters.size, rankResults(collected.toList()))
-                    }
-                })
+            for (c in clusters) {
+                if (cancelled.get()) break
+                futures.add(queue.submit(java.util.concurrent.Callable { if (cancelled.get()) null else probe(c) }))
             }
-            for (f in futures) {
-                if (cancelled.get()) f.cancel(true)
-                else runCatching { f.get() }
+            var completed = 0
+            while (completed < futures.size && !cancelled.get()) {
+                val next = queue.poll(50, TimeUnit.MILLISECONDS) ?: continue
+                val result = next.get() // Never convert a worker failure into a successful partial scan.
+                completed++
+                if (result != null && !cancelled.get()) {
+                    collected.add(result)
+                    // Publish in one thread, in order, and with an immutable matching snapshot.
+                    onProgress(collected.size, clusters.size, rankResults(collected))
+                }
             }
         } finally {
+            futures.forEach { if (!it.isDone) it.cancel(true) }
             pool.shutdownNow()
         }
-        return rankResults(collected.toList())
+        return rankResults(collected)
     }
 
     fun probeCluster(
@@ -180,11 +158,12 @@ object SurfsharkSweepEngine {
 
         // First probe chooses the reachable port (primary or fallback).
         var chosenPort: Int? = null
-        val rtts = ArrayList<Long>(samples)
+        val sampleCount = samples.coerceIn(1, 10)
+        val rtts = ArrayList<Long>(sampleCount)
         var attempts = 0
 
         for (port in ports) {
-            if (cancelled.get()) break
+            if (cancelled.get() || Thread.currentThread().isInterrupted) break
             val ms = tcpHandshakeMs(cluster.host, port, timeoutMs)
             attempts = 1
             if (ms >= 0L) {
@@ -206,7 +185,7 @@ object SurfsharkSweepEngine {
         }
 
         var failed = 0
-        for (i in 1 until samples.coerceAtLeast(1)) {
+        for (i in 1 until sampleCount) {
             if (cancelled.get()) break
             attempts++
             val ms = tcpHandshakeMs(cluster.host, chosenPort, timeoutMs)
@@ -230,7 +209,7 @@ object SurfsharkSweepEngine {
         val start = System.nanoTime()
         return try {
             Socket().use { sock ->
-                sock.connect(InetSocketAddress(host, port), timeoutMs)
+                sock.connect(InetSocketAddress(host, port), timeoutMs.coerceIn(1, 10000))
             }
             ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
         } catch (_: Exception) {

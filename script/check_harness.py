@@ -49,7 +49,10 @@ def main() -> int:
           "HousekeeperViewModel integrates SurfsharkSweepEngine")
 
     net_src = (ROOT / "app/src/main/java/com/morad/housekeepermini/engine/NetworkAndUpdateEngine.kt").read_text(encoding="utf-8")
-    check("isAllowedUpdateUrl" in net_src and "parseExpectedSha256" in net_src and "MessageDigest.getInstance(\"SHA-256\")" in net_src,
+    release_src = (ROOT / "app/src/main/java/com/morad/housekeepermini/engine/ReleaseUpdates.kt").read_text(encoding="utf-8")
+    check("ReleaseUpdates.reviewed(" in net_src and "ReleaseUpdates.confirmPin(" in net_src and
+          "ReleaseUpdates.verifiedApk(" in net_src and "ReleaseUpdates.packageMatches(" in net_src and
+          'MessageDigest.getInstance("SHA-256")' in release_src,
           "Self-updater enforces fail-closed SHA256SUMS.txt & GitHub HTTPS check")
     wf_src = (ROOT / ".github/workflows/release-apk.yml").read_text(encoding="utf-8")
     check("SHA256SUMS.txt" in wf_src, "release-apk.yml publishes SHA256SUMS.txt")

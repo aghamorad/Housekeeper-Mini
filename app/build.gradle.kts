@@ -80,6 +80,10 @@ kotlin {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
+    implementation("com.google.code.gson:gson:2.11.0") {
+        // Static Error Prone annotations are not used at runtime.
+        exclude(group = "com.google.errorprone", module = "error_prone_annotations")
+    }
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")

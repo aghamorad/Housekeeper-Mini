@@ -18,13 +18,12 @@ import com.morad.housekeepermini.model.UpdateState
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
+import java.net.URI
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
-import java.security.MessageDigest
 import kotlin.math.abs
 
 data class NetworkSummary(
@@ -35,9 +34,6 @@ data class NetworkSummary(
 )
 
 object NetworkAndUpdateEngine {
-
-    private const val LATEST_RELEASE_API =
-        "https://api.github.com/repos/aghamorad/Housekeeper-Mini/releases/latest"
 
     fun readNetworkSummary(context: Context): NetworkSummary {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -343,201 +339,79 @@ object NetworkAndUpdateEngine {
         }
     }
 
-    fun checkForUpdate(): UpdateState {
-        return try {
-            val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("Accept", "application/vnd.github+json")
-            }
-            val code = conn.responseCode
-            if (code == 404) {
-                conn.disconnect()
-                return UpdateState.UpToDate(BuildConfig.VERSION_NAME)
-            }
-            if (code !in 200..299) {
-                conn.disconnect()
-                return checkSelfUpdateViaRedirect() ?: UpdateState.Error("GitHub returned HTTP $code")
-            }
-            val body = conn.inputStream.bufferedReader().readText()
-            conn.disconnect()
-
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name").removePrefix("v").trim()
-            val notes = json.optString("body").ifBlank { "New update available on GitHub." }
-            val assets = json.optJSONArray("assets")
-            var apkUrl = ""
-            var checksumsUrl = ""
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    val name = asset.optString("name")
-                    val url = asset.optString("browser_download_url")
-                    if (name.equals("SHA256SUMS.txt", ignoreCase = true) ||
-                        name.equals("CHECKSUMS.txt", ignoreCase = true)
-                    ) {
-                        checksumsUrl = url
-                    } else if (url.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = url
-                    }
-                }
-            }
-
-            if (tag.isNotEmpty() && isNewerVersion(tag, BuildConfig.VERSION_NAME) && apkUrl.isNotEmpty()) {
-                UpdateState.Available(version = tag, notes = notes, apkUrl = apkUrl, checksumsUrl = checksumsUrl)
-            } else {
-                UpdateState.UpToDate(BuildConfig.VERSION_NAME)
-            }
-        } catch (e: Exception) {
-            checkSelfUpdateViaRedirect() ?: UpdateState.Error(e.localizedMessage ?: "Could not check GitHub")
-        }
+    fun checkForUpdate(): UpdateState = try {
+        selfState(ReleaseUpdates.latest(BUILT_IN_REPO, Build.SUPPORTED_ABIS.toList(), BuildConfig.VERSION_NAME), BuildConfig.VERSION_NAME)
+    } catch (e: Exception) {
+        UpdateState.Error(e.localizedMessage ?: "Unable to verify the latest release.")
     }
 
-    private fun checkSelfUpdateViaRedirect(): UpdateState? {
-        val dummy = TrackedRepoApp(
-            repo = "aghamorad/Housekeeper-Mini",
-            displayName = "Housekeeper Mini",
-            packageName = "",
-            isBuiltIn = true
-        )
-        val res = checkTrackedAppViaRedirect(dummy, BuildConfig.VERSION_NAME) ?: return null
-        return if (res.hasUpdate && res.apkUrl.isNotEmpty()) {
-            UpdateState.Available(
-                version = res.latestVersion,
-                notes = "New update available on GitHub.",
-                apkUrl = res.apkUrl,
-                checksumsUrl = res.checksumsUrl
-            )
-        } else {
-            UpdateState.UpToDate(BuildConfig.VERSION_NAME)
-        }
+    internal fun selfState(release: ReleaseUpdates.Release, installed: String): UpdateState {
+        val tag = ReleaseUpdates.version(release.tag) ?: return UpdateState.Error("Unsupported release version.")
+        val order = ReleaseUpdates.compare(tag, installed) ?: return UpdateState.Error("Version could not be compared.")
+        if (order <= 0) return UpdateState.UpToDate(installed)
+        if (ReleaseUpdates.reviewed(BUILT_IN_REPO, tag, release.apk, release.sums) == null || !ReleaseUpdates.validPin(release.pin))
+            return UpdateState.Error("Version $tag is newer, but no matching APK and checksum could be verified.")
+        return UpdateState.Available(tag, release.notes.ifBlank { "New update available on GitHub." }, release.apk, release.sums, release.pin)
     }
 
-    internal fun isAllowedUpdateUrl(rawUrl: String): Boolean {
-        return try {
-            val u = URL(rawUrl)
-            val host = u.host.lowercase()
-            u.protocol.equals("https", ignoreCase = true) && (
-                host == "github.com" ||
-                    host == "objects.githubusercontent.com" ||
-                    host == "release-assets.githubusercontent.com"
-                )
-        } catch (_: Exception) {
-            false
-        }
-    }
+    internal fun isAllowedUpdateUrl(rawUrl: String) =
+        runCatching { ReleaseUpdates.githubAssetOrigin(URI(rawUrl)) }.getOrDefault(false)
 
-    internal fun parseExpectedSha256(sumsText: String, assetName: String): String? {
-        val target = assetName.trim()
-        for (raw in sumsText.replace("\r\n", "\n").split('\n')) {
-            val parts = raw.trim().split(Regex("\\s+"))
-            if (parts.size < 2) continue
-            val hash = parts[0].lowercase()
-            val file = parts[1].trimStart('*').substringAfterLast('/')
-            if (hash.length == 64 && hash.all { it in '0'..'9' || it in 'a'..'f' } &&
-                file.equals(target, ignoreCase = true)
-            ) {
-                return hash
-            }
-        }
-        return null
-    }
+    internal fun parseExpectedSha256(sumsText: String, assetName: String): String? =
+        ReleaseUpdates.checksum(sumsText, assetName)
 
     fun downloadAndInstallApk(
-        context: Context,
-        apkUrl: String,
-        checksumsUrl: String = "",
-        onProgress: (Int) -> Unit
+        context: Context, apkUrl: String, checksumsUrl: String, expectedRepo: String = "",
+        expectedVersion: String = "", expectedPackage: String = "", expectedSha256: String = "", onProgress: (Int) -> Unit
     ): String? {
-        if (!isAllowedUpdateUrl(apkUrl)) {
-            return "Update link is not from an official GitHub HTTPS host; update aborted safely."
-        }
-        if (checksumsUrl.isBlank() || !isAllowedUpdateUrl(checksumsUrl)) {
-            return "This release is missing SHA256SUMS.txt; refusing to install an unverified update."
-        }
-        return try {
-            val assetName = URL(apkUrl).path.substringAfterLast('/')
-            val sumConn = (URL(checksumsUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                instanceFollowRedirects = true
-            }
-            val sumCode = sumConn.responseCode
-            if (sumCode !in 200..299) {
-                sumConn.disconnect()
-                return "Could not download SHA256SUMS.txt (HTTP $sumCode); update aborted safely."
-            }
-            val sumsText = sumConn.inputStream.bufferedReader().readText()
-            sumConn.disconnect()
-            val expectedHash = parseExpectedSha256(sumsText, assetName)
-                ?: return "SHA256SUMS.txt does not list $assetName; update aborted safely."
-
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val apkFile = File(updatesDir, "HousekeeperMini-update.apk")
-
-            val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 20000
-                instanceFollowRedirects = true
-            }
-            val total = conn.contentLengthLong
-            val digest = MessageDigest.getInstance("SHA-256")
-            conn.inputStream.use { input ->
-                FileOutputStream(apkFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    var read = input.read(buf)
-                    while (read != -1) {
-                        digest.update(buf, 0, read)
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        if (total > 0) {
-                            onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
-                        }
-                        read = input.read(buf)
-                    }
-                }
-            }
-            conn.disconnect()
-
-            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-                apkFile.delete()
-                return "Downloaded APK failed SHA-256 verification and was discarded."
-            }
-
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
-            )
-
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                try {
-                    context.startActivity(permIntent)
-                } catch (_: ActivityNotFoundException) {
-                    // Fallback on Quest / stripped Android
-                }
-                return "Allow 'Install unknown apps' for Housekeeper Mini, then tap Install again."
-            }
-
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+        val reviewed = ReleaseUpdates.reviewed(expectedRepo, expectedVersion, apkUrl, checksumsUrl)
+            ?: return "The selected APK and checksum do not match the reviewed GitHub repository and release."
+        if (!ReleaseUpdates.validPin(expectedSha256)) return "No reviewed file checksum. Check for updates again."
+        if (expectedPackage.isBlank()) return "Specify the Android package name before installing this app."
+        // Prompt first, not after staging an APK which cannot yet be opened.
+        if (!context.packageManager.canRequestPackageInstalls()) {
             try {
-                context.startActivity(installIntent)
-                null
-            } catch (_: ActivityNotFoundException) {
-                "No package installer found on this device."
+                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: ActivityNotFoundException) { /* Quest may not provide this shortcut. */ }
+            return "Allow 'Install unknown apps' for Housekeeper Mini, then tap Install again."
+        }
+        var pending: File? = null
+        return try {
+            val sums = ReleaseUpdates.Http.text(checksumsUrl, ReleaseUpdates.SUMS_LIMIT) {
+                ReleaseUpdates.assetHop(it, checksumsUrl)
             }
+            val hash = ReleaseUpdates.confirmPin(sums, reviewed.name, expectedSha256)
+            val dir = File(context.cacheDir, "updates")
+            // Expire only files created by this updater; do not overwrite a previous installer URI.
+            val expiry = System.currentTimeMillis() - 7L * 24L * 3600000L
+            dir.listFiles()?.filter { it.isFile && it.lastModified() < expiry &&
+                (it.name.startsWith("verified-") && it.name.endsWith(".apk") ||
+                 it.name.startsWith(".receiving-") && it.name.endsWith(".part")) }?.forEach { it.delete() }
+            val apk = ReleaseUpdates.Http.read(apkUrl, ReleaseUpdates.APK_LIMIT, { ReleaseUpdates.assetHop(it, apkUrl) }) { input, len ->
+                ReleaseUpdates.verifiedApk(dir, hash, input, len, onProgress = onProgress)
+            }
+            pending = apk
+            @Suppress("DEPRECATION")
+            val archive = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+            check(ReleaseUpdates.packageMatches(archive?.packageName, archive?.versionName, expectedPackage, expectedVersion)) {
+                "Downloaded package name or version did not match your selection; nothing installed."
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            onProgress(100)
+            context.startActivity(intent) // Android independently verifies signatures and asks the user.
+            pending = null // The Android installer can read this unique, immutable file asynchronously.
+            null
+        } catch (_: ActivityNotFoundException) {
+            "No Android package installer found."
         } catch (e: Exception) {
-            e.localizedMessage ?: "Download failed"
+            e.localizedMessage ?: "Could not verify or open the update."
+        } finally {
+            pending?.delete()
         }
     }
 
@@ -545,19 +419,7 @@ object NetworkAndUpdateEngine {
     private const val KEY_TRACKED_APPS = "tracked_apps_json"
     private const val BUILT_IN_REPO = "aghamorad/Housekeeper-Mini"
 
-    fun parseGitHubRepo(input: String): String? {
-        val cleaned = input.trim()
-            .removePrefix("https://github.com/")
-            .removePrefix("http://github.com/")
-            .removePrefix("github.com/")
-            .trim('/')
-        val parts = cleaned.split("/")
-        if (parts.size < 2) return null
-        val owner = parts[0].trim()
-        val repo = parts[1].trim()
-        if (owner.isEmpty() || repo.isEmpty()) return null
-        return "$owner/$repo"
-    }
+    fun parseGitHubRepo(input: String): String? = ReleaseUpdates.parseRepo(input)
 
     fun loadTrackedApps(context: Context): List<TrackedRepoApp> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -621,161 +483,29 @@ object NetworkAndUpdateEngine {
             readInstalledVersion(context, app.packageName)
         }
         return try {
-            val apiUrl = "https://api.github.com/repos/${app.repo}/releases/latest"
-            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("Accept", "application/vnd.github+json")
-            }
-            val code = conn.responseCode
-            if (code == 404) {
-                conn.disconnect()
-                return app.copy(
-                    installedVersion = installed,
-                    hasUpdate = false,
-                    statusText = "No GitHub releases published yet"
-                )
-            }
-            if (code !in 200..299) {
-                conn.disconnect()
-                return checkTrackedAppViaRedirect(app, installed)
-                    ?: app.copy(installedVersion = installed, statusText = "GitHub HTTP $code")
-            }
-            val body = conn.inputStream.bufferedReader().readText()
-            conn.disconnect()
-
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name").removePrefix("v").trim()
-            val assets = json.optJSONArray("assets")
-            val apkUrl = pickBestApkAsset(assets)
-            val checksumsUrl = pickChecksumAsset(assets)
-
-            if (apkUrl.isEmpty()) {
-                return app.copy(
-                    installedVersion = installed,
-                    latestVersion = tag,
-                    hasUpdate = false,
-                    statusText = if (tag.isNotEmpty()) "Latest v$tag (no APK asset)" else "No APK asset found"
-                )
-            }
-
-            val updateAvailable = when {
-                installed.isNotEmpty() -> isNewerVersion(tag, installed)
-                else -> true
-            }
-            val status = when {
-                installed.isEmpty() -> "Ready to install v$tag"
-                updateAvailable -> "Update available: v$installed → v$tag"
-                else -> "Up to date (v$installed)"
-            }
-            app.copy(
-                installedVersion = installed,
-                latestVersion = tag,
-                apkUrl = apkUrl,
-                checksumsUrl = checksumsUrl,
-                hasUpdate = updateAvailable,
-                statusText = status
-            )
+            trackedState(app, installed, ReleaseUpdates.latest(app.repo, Build.SUPPORTED_ABIS.toList(), installed))
         } catch (e: Exception) {
-            checkTrackedAppViaRedirect(app, installed) ?: app.copy(
-                installedVersion = installed,
-                statusText = e.localizedMessage ?: "Check failed"
-            )
+            unavailable(app, installed, e.localizedMessage ?: "Unable to verify the latest release.")
         }
     }
 
-    private fun checkTrackedAppViaRedirect(app: TrackedRepoApp, installed: String): TrackedRepoApp? {
-        return try {
-            val latestPage = "https://github.com/${app.repo}/releases/latest"
-            val conn = (URL(latestPage).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                requestMethod = "HEAD"
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("User-Agent", "Housekeeper-Mini")
-            }
-            val finalUrl = conn.url.toString()
-            conn.disconnect()
-            val marker = "/releases/tag/"
-            val idx = finalUrl.indexOf(marker)
-            if (idx < 0) return null
-            val rawTag = finalUrl.substring(idx + marker.length).substringBefore('?').trim('/')
-            val tag = rawTag.removePrefix("v").removePrefix("V").trim()
-            if (tag.isEmpty()) return null
+    internal fun unavailable(app: TrackedRepoApp, installed: String, message: String) = app.copy(
+        installedVersion = installed, latestVersion = "", apkUrl = "", checksumsUrl = "", expectedSha256 = "", hasUpdate = false,
+        statusText = message
+    )
 
-            val sumsUrl = "https://github.com/${app.repo}/releases/download/$rawTag/SHA256SUMS.txt"
-            val sConn = (URL(sumsUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("User-Agent", "Housekeeper-Mini")
-            }
-            if (sConn.responseCode !in 200..299) {
-                sConn.disconnect()
-                return null
-            }
-            val sumsText = sConn.inputStream.bufferedReader().readText()
-            sConn.disconnect()
-
-            val assets = JSONArray()
-            for (raw in sumsText.lines()) {
-                val parts = raw.trim().split(Regex("\\s+"))
-                if (parts.size < 2) continue
-                val name = parts.last().trimStart('*')
-                assets.put(JSONObject().apply {
-                    put("name", name)
-                    put("browser_download_url", "https://github.com/${app.repo}/releases/download/$rawTag/$name")
-                })
-            }
-            val apkUrl = pickBestApkAsset(assets)
-            val checksumsUrl = pickChecksumAsset(assets)
-            if (apkUrl.isEmpty()) return null
-            val updateAvailable = installed.isEmpty() || isNewerVersion(tag, installed)
-            val status = when {
-                installed.isEmpty() -> "Ready to install v$tag"
-                updateAvailable -> "Update available: v$installed → v$tag"
-                else -> "Up to date (v$installed)"
-            }
-            app.copy(
-                installedVersion = installed,
-                latestVersion = tag,
-                apkUrl = apkUrl,
-                checksumsUrl = checksumsUrl,
-                hasUpdate = updateAvailable,
-                statusText = status
-            )
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun pickBestApkAsset(assets: JSONArray?): String {
-        if (assets == null) return ""
-        val urls = mutableListOf<String>()
-        for (i in 0 until assets.length()) {
-            val url = assets.getJSONObject(i).optString("browser_download_url")
-            if (url.endsWith(".apk", ignoreCase = true)) {
-                urls.add(url)
-            }
-        }
-        if (urls.isEmpty()) return ""
-        val arch = Build.SUPPORTED_ABIS.firstOrNull()?.lowercase().orEmpty()
-        return urls.firstOrNull { arch.isNotEmpty() && it.lowercase().contains(arch) }
-            ?: urls.firstOrNull { it.lowercase().contains("universal") }
-            ?: urls.first()
-    }
-
-    private fun pickChecksumAsset(assets: JSONArray?): String {
-        if (assets == null) return ""
-        for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            val name = asset.optString("name")
-            if (name.equals("SHA256SUMS.txt", ignoreCase = true) ||
-                name.equals("CHECKSUMS.txt", ignoreCase = true)
-            ) {
-                return asset.optString("browser_download_url")
-            }
-        }
-        return ""
+    internal fun trackedState(app: TrackedRepoApp, installed: String, release: ReleaseUpdates.Release): TrackedRepoApp {
+        val tag = ReleaseUpdates.version(release.tag)
+            ?: return unavailable(app, installed, "Cannot verify the latest version.")
+        val order = if (installed.isEmpty()) 1 else ReleaseUpdates.compare(tag, installed)
+            ?: return unavailable(app, installed, "Cannot compare the installed and published versions.")
+        if (order <= 0) return unavailable(app, installed, "Installed v$installed; no newer release.").copy(latestVersion = tag)
+        if (ReleaseUpdates.reviewed(app.repo, tag, release.apk, release.sums) == null || !ReleaseUpdates.validPin(release.pin))
+            return unavailable(app, installed, "Latest v$tag: no unambiguous compatible APK and checksum.")
+        if (app.packageName.isBlank())
+            return unavailable(app, installed, "Found v$tag. Specify its Android package name to install.").copy(latestVersion = tag)
+        return app.copy(installedVersion = installed, latestVersion = tag, apkUrl = release.apk, checksumsUrl = release.sums, expectedSha256 = release.pin,
+            hasUpdate = true, statusText = if (installed.isEmpty()) "Ready to install v$tag" else "Update available: v$installed → v$tag")
     }
 
     private fun readInstalledVersion(context: Context, packageName: String): String {
@@ -789,15 +519,5 @@ object NetworkAndUpdateEngine {
         }
     }
 
-    internal fun isNewerVersion(remote: String, local: String): Boolean {
-        val r = remote.split(".").map { it.toIntOrNull() ?: 0 }
-        val l = local.split(".").map { it.toIntOrNull() ?: 0 }
-        val max = maxOf(r.size, l.size)
-        for (i in 0 until max) {
-            val rv = r.getOrElse(i) { 0 }
-            val lv = l.getOrElse(i) { 0 }
-            if (rv != lv) return rv > lv
-        }
-        return false
-    }
+    internal fun isNewerVersion(remote: String, local: String) = (ReleaseUpdates.compare(remote, local) ?: 0) > 0
 }

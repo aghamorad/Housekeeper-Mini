@@ -175,7 +175,8 @@ sealed interface UpdateState {
         val version: String,
         val notes: String,
         val apkUrl: String,
-        val checksumsUrl: String = ""
+        val checksumsUrl: String = "",
+        val expectedSha256: String = ""
     ) : UpdateState
     data class Downloading(val progress: Int) : UpdateState
     data class Error(val message: String) : UpdateState
@@ -189,6 +190,7 @@ data class TrackedRepoApp(
     val latestVersion: String = "",
     val apkUrl: String = "",
     val checksumsUrl: String = "",
+    val expectedSha256: String = "",
     val hasUpdate: Boolean = false,
     val isBuiltIn: Boolean = false,
     val statusText: String = "Not checked yet"
