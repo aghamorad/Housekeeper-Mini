@@ -57,6 +57,7 @@ class StorageScannerEngineTest {
             }
             val incompleteDownload = File(modelsDir, "qwen3-14b.gguf.incomplete").apply {
                 writeBytes(ByteArray(4096) { 3 })
+                setLastModified(1_600_000_000_000L)
             }
 
             val items = StorageScannerEngine.scanDirectory(tempRoot, File(tempRoot, "Download"))

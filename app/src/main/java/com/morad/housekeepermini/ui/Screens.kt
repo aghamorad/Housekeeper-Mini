@@ -74,6 +74,7 @@ import com.morad.housekeepermini.R
 import com.morad.housekeepermini.engine.AppsAndPrivacyEngine
 import com.morad.housekeepermini.engine.CloudflareVpnEngine
 import com.morad.housekeepermini.engine.StorageScannerEngine
+import com.morad.housekeepermini.model.StorageItem
 import com.morad.housekeepermini.model.NavTab
 import com.morad.housekeepermini.model.RouteVerdict
 import com.morad.housekeepermini.model.SurfsharkPortMode
@@ -264,7 +265,7 @@ fun OverviewScreen(
                 Button(onClick = { onNavigate(NavTab.STORAGE) }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Outlined.CleaningServices, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Review Clutter (${state.storageItems.size})")
+                    Text(if (state.hasScannedStorage) "Review files (${state.storageItems.size})" else "Review storage")
                 }
             }
         }
@@ -319,37 +320,35 @@ fun StorageScreen(
     onTogglePath: (String) -> Unit,
     onSelectSafe: () -> Unit,
     onClearSelection: () -> Unit,
-    onDeleteSelected: () -> Unit
+    onDeleteSelected: (List<StorageItem>) -> Unit
 ) {
     val context = LocalContext.current
-    var showConfirm by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf<List<StorageItem>?>(null) }
     var page by remember { mutableIntStateOf(0) }
     val perPage = 3
     val totalPages = ceil(state.storageItems.size / perPage.toDouble()).toInt().coerceAtLeast(1)
     val safePage = page.coerceIn(0, totalPages - 1)
     val slice = state.storageItems.drop(safePage * perPage).take(perPage)
 
-    if (showConfirm) {
-        val selectedBytes = state.storageItems
-            .filter { it.path in state.selectedPaths }
-            .sumOf { it.sizeBytes }
+    review?.let { approved ->
+        val selectedBytes = approved.sumOf { it.sizeBytes }
         AlertDialog(
-            onDismissRequest = { showConfirm = false },
-            title = { Text("Remove ${state.selectedPaths.size} file(s)?") },
+            onDismissRequest = { review = null },
+            title = { Text("Move ${approved.size} file(s) to recovery?") },
             text = {
-                Text("This will permanently remove ${formatBytes(context, selectedBytes)} of selected files. Everything else is left alone.")
+                Text("${formatBytes(context, selectedBytes)} will move into Internal storage/${StorageScannerEngine.REVIEW_FOLDER}. Files keep their names and folders. In Files, move them back to restore, or delete them there to free space.")
             },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = {
-                        showConfirm = false
-                        onDeleteSelected()
+                        review = null
+                        onDeleteSelected(approved)
                     }
-                ) { Text("Remove Selected") }
+                ) { Text("Move files") }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirm = false }) { Text("Cancel") }
+                TextButton(onClick = { review = null }) { Text("Cancel") }
             }
         )
     }
@@ -407,8 +406,8 @@ fun StorageScreen(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(if (state.isScanningStorage) "Scanning…" else "Scan")
             }
-            OutlinedButton(onClick = onSelectSafe, enabled = state.storageItems.isNotEmpty()) {
-                Text("Select Safe")
+            OutlinedButton(onClick = onSelectSafe, enabled = state.storageItems.isNotEmpty() && !state.isScanningStorage) {
+                Text("Select copies")
             }
             if (state.selectedPaths.isNotEmpty()) {
                 TextButton(onClick = onClearSelection) { Text("Clear") }
@@ -422,11 +421,11 @@ fun StorageScreen(
             Button(
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                onClick = { showConfirm = true }
+                onClick = { review = state.storageItems.filter { it.path in state.selectedPaths } }
             ) {
                 Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Remove ${state.selectedPaths.size} (${formatBytes(context, totalSelected)})")
+                Text("Move ${state.selectedPaths.size} (${formatBytes(context, totalSelected)})")
             }
         }
 
@@ -441,25 +440,25 @@ fun StorageScreen(
             } else if (state.storageItems.isEmpty()) {
                 Card {
                     Column(modifier = Modifier.padding(18.dp)) {
-                        Text("Storage looks tidy!", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(when { !state.hasFullStorageAccess -> "Storage access is off"; !state.hasScannedStorage -> "Storage hasn’t been scanned"; else -> "No matching files listed" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text("No leftover APKs, duplicates, or oversized clutter were found.")
+                        Text(when { !state.hasFullStorageAccess -> "Allow file access, then tap Scan."; !state.hasScannedStorage -> "Tap Scan to look for files to review."; else -> "Shared folders only. Some folders or duplicates may not have been checked." })
                     }
                 }
             } else {
                 slice.forEach { item ->
                     val checked = item.path in state.selectedPaths
-                    Card(onClick = { onTogglePath(item.path) }) {
+                    Card(onClick = { onTogglePath(item.path) }, enabled = item.stamp != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(checked = checked, onCheckedChange = { onTogglePath(item.path) })
+                            Checkbox(checked = checked, enabled = item.stamp != null, onCheckedChange = { onTogglePath(item.path) })
                             Spacer(modifier = Modifier.width(6.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${item.category.title} • ${formatBytes(context, item.sizeBytes)}",
+                                    "${item.category.title} • ${formatBytes(context, item.sizeBytes)} • ${item.detail}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -574,11 +573,12 @@ fun AppsScreen(
                             ) { Text("Storage") }
                             OutlinedButton(
                                 onClick = { onBackupApk(app) },
+                                enabled = !app.isSplitInstall,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Backup")
+                                Text(if (app.isSplitInstall) "Split APK" else "Back up")
                             }
                             Button(
                                 colors = ButtonDefaults.buttonColors(
@@ -586,9 +586,14 @@ fun AppsScreen(
                                     contentColor = androidx.compose.ui.graphics.Color.White
                                 ),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                onClick = { AppsAndPrivacyEngine.requestUninstall(context, app.packageName) }
+                                onClick = {
+                                    if (!AppsAndPrivacyEngine.requestUninstall(context, app)) {
+                                        android.widget.Toast.makeText(context, "Could not open removal for this version. Refresh the app list.", android.widget.Toast.LENGTH_LONG).show()
+                                    }
+                                }
                             ) { Text("Remove") }
                         }
+                        if (app.isSplitInstall) Text("This app has several APKs, so a single-file backup is unavailable.", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

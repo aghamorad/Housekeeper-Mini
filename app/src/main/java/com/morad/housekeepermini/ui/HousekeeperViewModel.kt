@@ -41,6 +41,7 @@ data class HousekeeperUiState(
     val hasFullStorageAccess: Boolean = false,
     val hasUsageAccess: Boolean = false,
     val isScanningStorage: Boolean = false,
+    val hasScannedStorage: Boolean = false,
     val storageItems: List<StorageItem> = emptyList(),
     val selectedPaths: Set<String> = emptySet(),
     val isScanningApps: Boolean = false,
@@ -92,6 +93,7 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
     val ui: StateFlow<HousekeeperUiState> = _ui.asStateFlow()
     private var cachedClusters: List<SurfsharkCluster> = emptyList()
     private var sweepCancelFlag = AtomicBoolean(false)
+    private val storageBusy = AtomicBoolean(false)
 
     init {
         val ctx = getApplication<Application>()
@@ -123,7 +125,7 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
         _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
         viewModelScope.launch(Dispatchers.IO) {
             val vitals = DeviceVitalsEngine.read(ctx)
-            val fullStorage = StorageScannerEngine.hasFullStorageAccess()
+            val fullStorage = StorageScannerEngine.hasFullStorageAccess(ctx)
             val usageAccess = AppsAndPrivacyEngine.hasUsageAccess(ctx)
             val net = NetworkAndUpdateEngine.readNetworkSummary(ctx)
             val vpns = NetworkAndUpdateEngine.detectInstalledVpnClients(ctx)
@@ -140,7 +142,7 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
         }
-        scanStorage()
+        // Shared-file enumeration and hashing run only when the user asks to scan.
         scanApps()
     }
 
@@ -149,7 +151,7 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
         _ui.update { it.copy(trackedApps = NetworkAndUpdateEngine.loadTrackedApps(ctx)) }
         viewModelScope.launch(Dispatchers.IO) {
             val vitals = DeviceVitalsEngine.read(ctx)
-            val fullStorage = StorageScannerEngine.hasFullStorageAccess()
+            val fullStorage = StorageScannerEngine.hasFullStorageAccess(ctx)
             val usageAccess = AppsAndPrivacyEngine.hasUsageAccess(ctx)
             val net = NetworkAndUpdateEngine.readNetworkSummary(ctx)
             val vpns = NetworkAndUpdateEngine.detectInstalledVpnClients(ctx)
@@ -169,23 +171,26 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun scanStorage() {
+        if (!storageBusy.compareAndSet(false, true)) return
+        _ui.update { it.copy(isScanningStorage = true, selectedPaths = emptySet()) }
+        val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(isScanningStorage = true) }
-            val items = StorageScannerEngine.scan()
-            val fullStorage = StorageScannerEngine.hasFullStorageAccess()
-            _ui.update {
-                it.copy(
-                    isScanningStorage = false,
-                    hasFullStorageAccess = fullStorage,
-                    storageItems = items,
-                    selectedPaths = emptySet()
-                )
+            try {
+                val full = StorageScannerEngine.hasFullStorageAccess(ctx)
+                val items = if (full) StorageScannerEngine.scan() else emptyList()
+                _ui.update { it.copy(hasFullStorageAccess = full, storageItems = items, hasScannedStorage = full) }
+            } catch (_: Exception) {
+                _ui.update { it.copy(storageItems = emptyList(), hasScannedStorage = false, statusBanner = "Storage could not be read. Check access and scan again.") }
+            } finally {
+                _ui.update { it.copy(isScanningStorage = false) }
+                storageBusy.set(false)
             }
         }
     }
 
     fun togglePathSelection(path: String) {
         _ui.update { state ->
+            if (state.isScanningStorage || state.storageItems.none { it.path == path && it.stamp != null }) return@update state
             val next = state.selectedPaths.toMutableSet()
             if (!next.add(path)) next.remove(path)
             state.copy(selectedPaths = next)
@@ -194,18 +199,10 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
 
     fun selectSafeLeftovers() {
         _ui.update { state ->
-            val safe = state.storageItems
-                .filter {
-                    it.category == StorageCategory.AI_JUNK ||
-                        it.category == StorageCategory.APK ||
-                        it.category == StorageCategory.DUPLICATE
-                }
-                .map { it.path }
-                .toSet()
-            state.copy(
-                selectedPaths = safe,
-                statusBanner = if (safe.isEmpty()) "No AI junk, leftover APKs, or duplicates found." else "Selected ${safe.size} safe item(s)."
-            )
+            if (state.isScanningStorage) return@update state
+            val copies = state.storageItems.filter { it.category == StorageCategory.DUPLICATE && it.keeper != null && it.stamp != null }
+                .map { it.path }.toSet()
+            state.copy(selectedPaths = copies, statusBanner = if (copies.isEmpty()) "No verified extra copies." else "Selected ${copies.size} extra copies. The original copies will stay.")
         }
     }
 
@@ -213,20 +210,32 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
         _ui.update { it.copy(selectedPaths = emptySet()) }
     }
 
-    fun deleteSelectedStorageItems() {
-        val paths = _ui.value.selectedPaths
-        if (paths.isEmpty()) return
+    fun deleteSelectedStorageItems(reviewed: List<StorageItem>) {
+        if (reviewed.isEmpty() || !storageBusy.compareAndSet(false, true)) return
+        val state = _ui.value
+        if (reviewed != state.storageItems.filter { it.path in state.selectedPaths }) {
+            storageBusy.set(false)
+            _ui.update { it.copy(statusBanner = "The list changed. Review it again before moving anything.") }
+            return
+        }
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isScanningStorage = true, selectedPaths = emptySet()) }
         viewModelScope.launch(Dispatchers.IO) {
-            val count = StorageScannerEngine.deleteItems(paths)
-            val items = StorageScannerEngine.scan()
-            val vitals = DeviceVitalsEngine.read(getApplication())
-            _ui.update {
-                it.copy(
-                    storageItems = items,
-                    selectedPaths = emptySet(),
-                    vitals = vitals,
-                    statusBanner = "Removed $count item(s)."
-                )
+            var moved = 0
+            try {
+                val full = StorageScannerEngine.hasFullStorageAccess(ctx)
+                if (full) moved = StorageScannerEngine.moveReviewed(reviewed)
+                val items = if (full) StorageScannerEngine.scan() else emptyList()
+                _ui.update {
+                    it.copy(storageItems = items, hasFullStorageAccess = full,
+                        statusBanner = "Moved $moved of ${reviewed.size} to ${StorageScannerEngine.REVIEW_FOLDER}. " +
+                            if (moved < reviewed.size) "Other files were kept; review again." else "Nothing was permanently deleted.")
+                }
+            } catch (_: Exception) {
+                _ui.update { it.copy(storageItems = emptyList(), statusBanner = "Moved $moved of ${reviewed.size}. Scan again to check storage.") }
+            } finally {
+                _ui.update { it.copy(isScanningStorage = false) }
+                storageBusy.set(false)
             }
         }
     }
@@ -251,13 +260,13 @@ class HousekeeperViewModel(application: Application) : AndroidViewModel(applicat
 
     fun backupApk(entry: AppEntry) {
         viewModelScope.launch(Dispatchers.IO) {
-            val path = AppsAndPrivacyEngine.backupApk(entry)
+            val path = AppsAndPrivacyEngine.backupApk(getApplication(), entry)
             _ui.update {
                 it.copy(
                     statusBanner = if (path != null) {
                         "Saved ${entry.label} APK to Downloads/HousekeeperMini-Backups."
                     } else {
-                        "Could not copy ${entry.label} APK (check storage permission)."
+                        "Could not back up this APK. Check storage access and refresh the app list."
                     }
                 )
             }

@@ -20,6 +20,8 @@ import com.morad.housekeepermini.model.AppEntry
 import com.morad.housekeepermini.model.PrivacyFinding
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 object AppsAndPrivacyEngine {
 
@@ -119,7 +121,7 @@ object AppsAndPrivacyEngine {
                 for (i in requested.indices) {
                     val perm = requested[i]
                     val friendly = watchedPermissions[perm] ?: continue
-                    val granted = (flags[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+                    val granted = ((flags.getOrNull(i) ?: 0) and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
                     if (granted) {
                         grantedSensitive.add(friendly)
                     }
@@ -136,7 +138,10 @@ object AppsAndPrivacyEngine {
                     cacheBytes = cacheBytes,
                     lastUsedMs = usageMap[pkg.packageName] ?: 0L,
                     apkPath = apkPath,
-                    sensitivePermissions = grantedSensitive
+                    sensitivePermissions = grantedSensitive,
+                    isSplitInstall = !appInfo.splitSourceDirs.isNullOrEmpty(),
+                    firstInstalledMs = pkg.firstInstallTime,
+                    lastUpdatedMs = pkg.lastUpdateTime
                 )
             )
 
@@ -169,33 +174,67 @@ object AppsAndPrivacyEngine {
         }
     }
 
-    fun requestUninstall(context: Context, packageName: String): Boolean {
+    fun requestUninstall(context: Context, entry: AppEntry): Boolean {
+        if (currentReviewedPackage(context, entry) == null) return false
+        val packageName = entry.packageName
         val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             context.startActivity(intent)
             true
         } catch (_: ActivityNotFoundException) {
-            openAppDetails(context, packageName)
+            false
+        } catch (_: SecurityException) {
+            false
         }
     }
 
-    fun backupApk(entry: AppEntry): String? {
-        if (entry.apkPath.isEmpty()) return null
-        val src = File(entry.apkPath)
-        if (!src.exists() || !src.canRead()) return null
-        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            ?: return null
-        val outDir = File(downloads, "HousekeeperMini-Backups")
-        if (!outDir.exists()) outDir.mkdirs()
-        val safeName = entry.label.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val dest = File(outDir, "${safeName}-${entry.versionName}.apk")
+    fun backupApk(context: Context, entry: AppEntry): String? {
+        // A base APK alone cannot restore a split installation. Refuse rather than promise a backup.
+        if (entry.isSplitInstall || entry.apkPath.isEmpty()) return null
+        val current = currentReviewedPackage(context, entry) ?: return null
+        if (!current.applicationInfo?.splitSourceDirs.isNullOrEmpty()) return null
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) ?: return null
+        return exportSingleApk(File(entry.apkPath), downloads, entry.packageName, entry.versionName)
+    }
+
+    private fun currentReviewedPackage(context: Context, entry: AppEntry): PackageInfo? {
+        if (entry.packageName == context.packageName) return null
+        val info = try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(entry.packageName, 0)
+        } catch (_: Exception) { return null }
+        val app = info.applicationInfo ?: return null
+        val ordinarySystemApp = app.flags and ApplicationInfo.FLAG_SYSTEM != 0 &&
+            app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0
+        if (ordinarySystemApp || !sameInstall(entry, info.packageName, info.versionName ?: "—",
+                app.sourceDir, info.firstInstallTime, info.lastUpdateTime)) return null
+        return info
+    }
+
+    internal fun sameInstall(entry: AppEntry, pkg: String, version: String, apk: String?, first: Long, last: Long): Boolean =
+        entry.firstInstalledMs > 0 && entry.lastUpdatedMs > 0 && entry.packageName == pkg &&
+            entry.versionName == version && entry.apkPath == apk && entry.firstInstalledMs == first && entry.lastUpdatedMs == last
+
+    /** Per-export directory; never overwrite an older backup or interpret package metadata as a path. */
+    internal fun exportSingleApk(src: File, downloads: File, pkg: String, version: String): String? {
+        val dir = downloads.toPath()
+        val out = dir.resolve("HousekeeperMini-Backups")
+        if (!Files.isDirectory(dir, NOFOLLOW_LINKS) || !Files.isRegularFile(src.toPath(), NOFOLLOW_LINKS)) return null
         return try {
-            src.copyTo(dest, overwrite = true)
-            dest.absolutePath
-        } catch (_: Exception) {
-            null
-        }
+            if (!Files.exists(out, NOFOLLOW_LINKS)) {
+                try { Files.createDirectory(out) } catch (_: java.nio.file.FileAlreadyExistsException) { }
+            }
+            if (!Files.isDirectory(out, NOFOLLOW_LINKS)) return null
+            val safe = { s: String -> s.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) }
+            val batch = Files.createTempDirectory(out, "Backup-")
+            // A partial copy is never presented as a completed .apk.
+            val pending = batch.resolve("copy.incomplete")
+            val dest = batch.resolve("${safe(pkg)}-${safe(version)}.apk")
+            Files.copy(src.toPath(), pending)
+            if (Files.size(pending) != Files.size(src.toPath())) return null
+            Files.move(pending, dest).toString()
+        } catch (_: Exception) { null }
     }
 
     @Suppress("DEPRECATION")

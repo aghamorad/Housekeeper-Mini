@@ -34,8 +34,8 @@ data class DeviceVitals(
 }
 
 enum class StorageCategory(val title: String, val subtitle: String) {
-    AI_JUNK("AI Junk", "Aborted AI model downloads & temp fragments — finished models are protected"),
-    APK("Leftover Installers", "Downloaded .apk files you probably already installed"),
+    AI_JUNK("Old model fragments", "Unfinished-looking model files; check before moving them"),
+    APK("APK installers", "May be your only installer; review individually"),
     LARGE("Large Files", "Files over 25 MB taking up space"),
     DUPLICATE("Duplicates", "Exact copies of the same file"),
     OLD_DOWNLOAD("Old Downloads", "Files in Downloads untouched for 30+ days")
@@ -48,13 +48,18 @@ data class DetectedVpnClient(
     val versionName: String = ""
 )
 
+data class StorageStamp(val key: String, val size: Long, val modified: String)
+data class DuplicateWitness(val path: String, val stamp: StorageStamp, val digest: String)
+
 data class StorageItem(
     val path: String,
     val name: String,
     val sizeBytes: Long,
     val modifiedMs: Long,
     val category: StorageCategory,
-    val detail: String = ""
+    val detail: String = "",
+    val stamp: StorageStamp? = null,
+    val keeper: DuplicateWitness? = null
 )
 
 data class AppEntry(
@@ -66,9 +71,12 @@ data class AppEntry(
     val cacheBytes: Long,
     val lastUsedMs: Long,
     val apkPath: String,
-    val sensitivePermissions: List<String>
+    val sensitivePermissions: List<String>,
+    val isSplitInstall: Boolean = false,
+    val firstInstalledMs: Long = 0,
+    val lastUpdatedMs: Long = 0
 ) {
-    val totalBytes: Long get() = appBytes + dataBytes + cacheBytes
+    val totalBytes: Long get() = appBytes + dataBytes // Android StorageStats includes cache in dataBytes.
 }
 
 data class PrivacyFinding(
