@@ -1,7 +1,7 @@
 # Housekeeper Mini — Agent Handoff
 
 ## Project Overview
-- **Repo / Folder:** `/Users/Morad/C3PO/Housekeeper-Mini`
+- **Repo / Folder:** `Housekeeper-Mini/` (local repository checkout)
 - **GitHub:** `https://github.com/aghamorad/Housekeeper-Mini`
 - **Targets:** Android phones/tablets AND Meta Quest (Horizon OS / Android 8.0+, API 26–35). Zero Google Play Services; adaptive `NavigationBar` (phone) / `NavigationRail` (Quest/tablet).
 - **Design Rules:**
@@ -14,7 +14,7 @@
   - Bundled all `178` compact Surfshark clusters (`25,877` bytes; no keys/metadata bloat) derived from `RouteSweep/Resources/surfshark_clusters.json`, with optional live refresh from `https://api.surfshark.com/v4/server/clusters/all` cached in app `filesDir`.
   - Added pure-Kotlin JSON parser (works in JVM unit tests without Robolectric/Android `org.json` stubs), region presets (`Nearby`, `Europe`, `Asia`, `All`), port modes (`443 TLS` for Dausos/WireGuard/TLS fallback, `1443 OVPN` with `443` fallback), 3-sample concurrent bounded (8-thread) cancellable TCP probes measuring median latency, jitter, packet loss, and verdict (`Excellent` / `Good` / `Usable` / `Poor` / `Blocked`), ranked live best-first.
   - Kept **zero-scroll** `Routes` tab (`PagerBar` pagination, `>= 48.dp` touch targets, no `LazyColumn`/`verticalScroll`/`horizontalScroll`), moving `Optional LAN Host`, `Run Quick Connectivity Check`, and `Refresh Server List` into an `Options` dialog. Tapping any server copies its hostname to clipboard.
-  - Verified: `script/check_harness.py` (`0` failures), `check_mobile_compliance.py` (`0 FAIL, 1 WARN` for `targetSdk=35`), and `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME="/Volumes/SANDISK-MO/AI Work/Projects/Genius - Iranian Edition/Android/sdk" ./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, **`17/17` JUnit tests PASS**; debug APK built at `app/build/outputs/apk/debug/app-debug.apk`).
+  - Verified: `script/check_harness.py` (`0` failures), `check_mobile_compliance.py` (`0 FAIL, 1 WARN` for `targetSdk=35`), and `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME="$ANDROID_SDK_ROOT" ./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, **`17/17` JUnit tests PASS**; debug APK built at `app/build/outputs/apk/debug/app-debug.apk`).
   - *Not yet tested on live Android/Quest hardware or cellular carriers.* Release APK/tag not cut yet (push-only per standing rule).
 
 ## Previous State (2026-12-17) — `v0.4.3` (`versionCode = 7`)
