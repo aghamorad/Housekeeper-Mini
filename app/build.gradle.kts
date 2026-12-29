@@ -21,8 +21,8 @@ android {
         applicationId = "com.morad.housekeepermini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.1"
+        versionCode = 10
+        versionName = "0.5.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -80,10 +80,8 @@ kotlin {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
-    implementation("com.google.code.gson:gson:2.11.0") {
-        // Static Error Prone annotations are not used at runtime.
-        exclude(group = "com.google.errorprone", module = "error_prone_annotations")
-    }
+    // Keep Gson 2.11.0's upstream-pinned annotations available to release R8.
+    implementation("com.google.code.gson:gson:2.11.0")
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
